@@ -753,6 +753,107 @@ class TestLiveWebServer(AioHTTPTestCase):
         self.assertIn("prefer_official_music", js_text)
         self.assertNotIn("state.playback.position += 1;", js_text)
 
+    async def test_cover_theme_unofficial_artwork_and_lyrics_scale_cycle(self):
+        """Verifies square cover enforcement, /api/artwork/theme extraction, Shorts rejection, and lyric scale cycle CSS."""
+        import io
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from PIL import Image
+        from services.artwork_service import ArtworkService, is_unofficial_video_artwork, DEFAULT_LOGO_URL
+        from services.music_service import MusicService
+
+        ArtworkService._cache.clear()
+        ArtworkService._theme_cache.clear()
+        try:
+            # 1. YouTube landscape/Shorts thumbnails are flagged unofficial and upgraded to square iTunes cover
+            self.assertTrue(is_unofficial_video_artwork("https://i.ytimg.com/vi/abc12345678/oar2.jpg"))
+            self.assertTrue(is_unofficial_video_artwork("https://i.ytimg.com/vi/abc12345678/maxresdefault.jpg"))
+            self.assertFalse(is_unofficial_video_artwork("https://is1-ssl.mzstatic.com/image/thumb/Music/600x600bb.jpg"))
+
+            official_square = "https://is1-ssl.mzstatic.com/image/thumb/Music/600x600bb.jpg"
+            with patch.object(ArtworkService, "_fetch_itunes_poster", new=AsyncMock(return_value=official_square)):
+                resolved = await ArtworkService.resolve_official_artwork(
+                    "Starboy",
+                    "The Weeknd",
+                    "https://www.youtube.com/watch?v=34Na4j8AVgA",
+                    existing_thumb="https://i.ytimg.com/vi/34Na4j8AVgA/maxresdefault.jpg",
+                )
+                self.assertEqual(resolved, official_square)
+
+            # Without any iTunes/Deezer match, resolve_official_artwork never leaks YouTube video frames
+            ArtworkService._cache.clear()
+            with patch.object(ArtworkService, "_fetch_itunes_poster", new=AsyncMock(return_value=None)), \
+                 patch.object(ArtworkService, "_fetch_deezer_poster", new=AsyncMock(return_value=None)):
+                none_res = await ArtworkService.resolve_official_artwork(
+                    "ObscureYTClip",
+                    "RandomCreator",
+                    "https://www.youtube.com/watch?v=xyz12345678",
+                    existing_thumb="https://i.ytimg.com/vi/xyz12345678/hqdefault.jpg",
+                )
+                self.assertIsNone(none_res)
+
+                recs = [{"track_title": "ObscureYTClip", "track_author": "RandomCreator", "track_url": "https://www.youtube.com/watch?v=xyz12345678", "thumbnail_url": "https://i.ytimg.com/vi/xyz12345678/hqdefault.jpg"}]
+                await ArtworkService.enrich_records(recs, db_conn=None, max_network_lookups=1)
+                self.assertEqual(recs[0]["thumbnail_url"], DEFAULT_LOGO_URL)
+
+            # 2. Pillow cover palette extraction + /api/artwork/theme endpoint
+            img = Image.new("RGB", (32, 32), color=(24, 196, 178))
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            pal = ArtworkService.extract_palette_from_bytes(buf.getvalue())
+            self.assertFalse(pal["is_default"])
+            self.assertTrue(pal["primary"].startswith("#"))
+            self.assertIn(",", pal["primary_rgb"])
+
+            # SSRF / fallback / YT URL safely returns default Cyber Violet palette
+            for path in ("/api/artwork/theme", "/dashboard/radio/api/artwork/theme?url=http://127.0.0.1/test.png"):
+                r_def = await self.client.request("GET", path)
+                self.assertEqual(r_def.status, 200)
+                d_def = await r_def.json()
+                self.assertTrue(d_def["is_default"])
+                self.assertEqual(d_def["primary"], "#8055D9")
+
+            with patch.object(ArtworkService, "extract_cover_theme", new=AsyncMock(return_value=pal)):
+                r_theme = await self.client.request(
+                    "GET",
+                    "/api/artwork/theme?url=https://is1-ssl.mzstatic.com/image/thumb/Music/600x600bb.jpg",
+                )
+                self.assertEqual(r_theme.status, 200)
+                t_data = await r_theme.json()
+                self.assertEqual(t_data["primary"], pal["primary"])
+
+            # 3. YouTube Shorts rejection in MusicService
+            svc = MusicService.get_instance()
+            shorts_res = await svc.search_and_extract(
+                "https://www.youtube.com/shorts/abc12345678",
+                SimpleNamespace(id=1, display_name="User"),
+            )
+            self.assertEqual(shorts_res, [])
+            self.assertLess(
+                MusicService._score_official_candidate(
+                    {"title": "Song clip", "webpage_url": "https://www.youtube.com/shorts/abc12345678", "duration": 45},
+                    "Song clip",
+                ),
+                -1000,
+            )
+
+            # 4. Frontend motion, lyric scaling cycle, square art, and dynamic cover theming checks
+            css_text = await (await self.client.request("GET", "/static/style.css")).text()
+            self.assertIn("scale(1.07)", css_text)
+            self.assertIn(".lyric-line.lyric-passed", css_text)
+            self.assertIn("scale(1)", css_text)
+            self.assertIn("--theme-primary-rgb", css_text)
+            self.assertIn("aspect-ratio: 1 / 1", css_text)
+            self.assertIn("viewFadeSlide", css_text)
+
+            js_text = await (await self.client.request("GET", "/static/app.js")).text()
+            self.assertIn("applyDynamicCoverTheme", js_text)
+            self.assertIn("setArtworkSmooth", js_text)
+            self.assertIn("isUnofficialVideoArtUrl", js_text)
+        finally:
+            ArtworkService._cache.clear()
+            ArtworkService._theme_cache.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

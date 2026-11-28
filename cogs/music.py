@@ -2700,22 +2700,23 @@ class Music(commands.Cog):
                         async def _record_history_log(gid, uid, title, author, url, dur, plat, thumb, trk_obj=None):
                             try:
                                 from database import db
-                                from services.artwork_service import ArtworkService, is_fallback_artwork
+                                from services.artwork_service import ArtworkService, is_fallback_artwork, is_unofficial_video_artwork
                                 # Verify user preference for private listening if user id is known
                                 if uid:
                                     pref = await db.fetchrow("SELECT private_listening FROM user_preferences WHERE discord_user_id = $1", uid)
                                     if pref and pref.get("private_listening"):
                                         return
 
-                                # Resolve official song cover poster when missing or generic YT/fallback thumbnail
-                                resolved_thumb = thumb if (thumb and not is_fallback_artwork(thumb)) else ""
-                                if (not resolved_thumb or "ytimg.com" in resolved_thumb) and (plat or "").lower() != "radio":
+                                # Resolve official square cover poster when missing or generic/YouTube video thumbnail
+                                resolved_thumb = thumb if (thumb and not is_fallback_artwork(thumb) and not is_unofficial_video_artwork(thumb)) else ""
+                                if not resolved_thumb and (plat or "").lower() != "radio":
                                     official = await ArtworkService.resolve_official_artwork(
                                         title, author, url, existing_thumb=None, platform=plat
                                     )
-                                    if official and not is_fallback_artwork(official):
+                                    if official and not is_fallback_artwork(official) and not is_unofficial_video_artwork(official):
                                         resolved_thumb = official
-                                        if trk_obj is not None and is_fallback_artwork(getattr(trk_obj, "thumbnail", None)):
+                                        cur_trk_thumb = getattr(trk_obj, "thumbnail", None) if trk_obj is not None else None
+                                        if trk_obj is not None and (is_fallback_artwork(cur_trk_thumb) or is_unofficial_video_artwork(cur_trk_thumb)):
                                             trk_obj.thumbnail = official
                                             self.notify_dashboard(gid)
 

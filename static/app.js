@@ -10,9 +10,101 @@ const BASE_PATH = (window.SYNCINK_BASE_PATH !== undefined)
   : (window.location.pathname.startsWith('/dashboard/radio') ? '/dashboard/radio' : '');
 
 const DEFAULT_LOGO = `${BASE_PATH}/static/syncink-main.jpg`;
+const DEFAULT_COVER_THEME = {
+  primary: '#8055D9',
+  secondary: '#B9A2F2',
+  primary_rgb: '128, 85, 217',
+  secondary_rgb: '185, 162, 242',
+  is_default: true
+};
+
+function isUnofficialVideoArtUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  const low = url.trim().toLowerCase();
+  return (
+    low.includes('ytimg.com') ||
+    low.includes('img.youtube.com') ||
+    low.includes('yt3.ggpht.com') ||
+    low.includes('youtube.com/') ||
+    low.includes('youtu.be/')
+  );
+}
+
 function resolveArtUrl(url) {
-  if (!url || typeof url !== 'string' || url.includes('74l9su.png') || url.includes('radio-bot.jpg')) return DEFAULT_LOGO;
+  if (
+    !url ||
+    typeof url !== 'string' ||
+    url.includes('74l9su.png') ||
+    url.includes('radio-bot.jpg') ||
+    url.includes('syncink-main.jpg') ||
+    isUnofficialVideoArtUrl(url)
+  ) {
+    return DEFAULT_LOGO;
+  }
   return url;
+}
+
+function setArtworkSmooth(imgEl, nextSrc) {
+  if (!imgEl) return;
+  const target = nextSrc || DEFAULT_LOGO;
+  if (imgEl.getAttribute('data-art-src') === target) return;
+  imgEl.setAttribute('data-art-src', target);
+  imgEl.onerror = () => {
+    imgEl.onerror = null;
+    imgEl.setAttribute('data-art-src', DEFAULT_LOGO);
+    imgEl.src = DEFAULT_LOGO;
+  };
+  imgEl.classList.add('artwork-swapping');
+  imgEl.src = target;
+  const unswap = () => imgEl.classList.remove('artwork-swapping');
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => setTimeout(unswap, 45));
+  } else {
+    setTimeout(unswap, 45);
+  }
+}
+
+const _coverThemeCache = {};
+let _activeThemeArtUrl = '';
+
+function _setRootThemePalette(theme) {
+  const t = theme || DEFAULT_COVER_THEME;
+  const root = document.documentElement;
+  if (!root) return;
+  root.style.setProperty('--theme-primary', t.primary || DEFAULT_COVER_THEME.primary);
+  root.style.setProperty('--theme-secondary', t.secondary || DEFAULT_COVER_THEME.secondary);
+  root.style.setProperty('--theme-primary-rgb', t.primary_rgb || DEFAULT_COVER_THEME.primary_rgb);
+  root.style.setProperty('--theme-secondary-rgb', t.secondary_rgb || DEFAULT_COVER_THEME.secondary_rgb);
+}
+
+async function applyDynamicCoverTheme(rawUrl) {
+  const resolved = resolveArtUrl(rawUrl);
+  if (!resolved || resolved === DEFAULT_LOGO || resolved.endsWith('/syncink-main.jpg')) {
+    _activeThemeArtUrl = DEFAULT_LOGO;
+    _setRootThemePalette(DEFAULT_COVER_THEME);
+    return;
+  }
+  if (_activeThemeArtUrl === resolved && _coverThemeCache[resolved]) {
+    return;
+  }
+  _activeThemeArtUrl = resolved;
+  if (_coverThemeCache[resolved]) {
+    _setRootThemePalette(_coverThemeCache[resolved]);
+    return;
+  }
+  try {
+    const res = await fetch(`/api/artwork/theme?url=${encodeURIComponent(resolved)}`);
+    if (!res.ok) return;
+    const palette = await res.json();
+    _coverThemeCache[resolved] = palette;
+    if (_activeThemeArtUrl === resolved) {
+      _setRootThemePalette(palette);
+    }
+  } catch (_) {
+    if (_activeThemeArtUrl === resolved) {
+      _setRootThemePalette(DEFAULT_COVER_THEME);
+    }
+  }
 }
 
 // Transparently prefix API calls if running under /dashboard/radio
@@ -635,6 +727,10 @@ function updatePlaybackState(data) {
   renderQueueDrawer();
   syncMobileFullPlayer();
   onPlaybackTrackUpdatedForLyrics();
+  const activeCover = data.current_track
+    ? data.current_track.thumbnail
+    : (data.active_radio_info && data.active_radio_info.favicon);
+  applyDynamicCoverTheme(activeCover);
   initIcons();
 }
 
@@ -689,15 +785,15 @@ function renderBottomPlayer() {
   if (track) {
     if (titleEl) titleEl.innerText = track.title;
     if (artistEl) artistEl.innerText = track.author || (track.is_radio ? 'Live Radio Stream' : 'SyncInk Platform');
-    if (imgEl) imgEl.src = resolveArtUrl(track.thumbnail);
+    if (imgEl) setArtworkSmooth(imgEl, resolveArtUrl(track.thumbnail));
   } else if (state.playback.radio_station) {
     if (titleEl) titleEl.innerText = state.playback.radio_station;
     if (artistEl) artistEl.innerText = '24/7 Continuous Live Radio';
-    if (imgEl) imgEl.src = resolveArtUrl(state.playback.active_radio_info && state.playback.active_radio_info.favicon);
+    if (imgEl) setArtworkSmooth(imgEl, resolveArtUrl(state.playback.active_radio_info && state.playback.active_radio_info.favicon));
   } else {
     if (titleEl) titleEl.innerText = 'Nothing is playing';
     if (artistEl) artistEl.innerText = 'Select a server or start with /play';
-    if (imgEl) imgEl.src = DEFAULT_LOGO;
+    if (imgEl) setArtworkSmooth(imgEl, DEFAULT_LOGO);
   }
 
   // Play/Pause icon toggle (both desktop & mobile)
@@ -782,9 +878,9 @@ function syncMobileFullPlayer() {
 
   if (titleEl) titleEl.innerText = resolvedTitle;
   if (artistEl) artistEl.innerText = resolvedArtist;
-  if (imgEl) imgEl.src = resolvedArt;
-  if (backdropEl) backdropEl.src = resolvedArt;
-  if (miniArtEl) miniArtEl.src = resolvedArt;
+  if (imgEl) setArtworkSmooth(imgEl, resolvedArt);
+  if (backdropEl) setArtworkSmooth(backdropEl, resolvedArt);
+  if (miniArtEl) setArtworkSmooth(miniArtEl, resolvedArt);
   if (miniTitleEl) miniTitleEl.innerText = resolvedTitle;
   if (miniArtistEl) miniArtistEl.innerText = resolvedArtist;
 
@@ -807,19 +903,19 @@ function renderSpotlightCard() {
   if (track) {
     if (titleEl) titleEl.innerText = track.title;
     if (artistEl) artistEl.innerText = `${track.author || 'Artist'} • ${state.playback.channel_name || 'Voice Channel'}`;
-    if (imgEl) imgEl.src = resolveArtUrl(track.thumbnail);
+    if (imgEl) setArtworkSmooth(imgEl, resolveArtUrl(track.thumbnail));
     if (statusLabel) statusLabel.innerText = state.playback.is_paused ? 'Paused' : 'Live On Discord';
     if (playBtnText) playBtnText.innerText = state.playback.is_paused ? 'Resume' : 'Pause';
   } else if (state.playback.radio_station) {
     if (titleEl) titleEl.innerText = state.playback.radio_station;
     if (artistEl) artistEl.innerText = `Live Worldwide Radio • ${state.playback.channel_name || 'Voice Channel'}`;
-    if (imgEl) imgEl.src = resolveArtUrl(state.playback.active_radio_info && state.playback.active_radio_info.favicon);
+    if (imgEl) setArtworkSmooth(imgEl, resolveArtUrl(state.playback.active_radio_info && state.playback.active_radio_info.favicon));
     if (statusLabel) statusLabel.innerText = '24/7 Live Radio';
     if (playBtnText) playBtnText.innerText = state.playback.is_paused ? 'Resume' : 'Pause';
   } else {
     if (titleEl) titleEl.innerText = 'Music is currently idle';
     if (artistEl) artistEl.innerText = 'Select a station or enter any song name above to start listening';
-    if (imgEl) imgEl.src = DEFAULT_LOGO;
+    if (imgEl) setArtworkSmooth(imgEl, DEFAULT_LOGO);
     if (statusLabel) statusLabel.innerText = 'Ready';
     if (playBtnText) playBtnText.innerText = 'Play Lo-Fi';
   }
@@ -1022,7 +1118,7 @@ function syncLyricsHeaderArtwork() {
   const artIds = ['lyrics-panel-art', 'lyrics-backdrop-art', 'lyrics-theatre-cover'];
   artIds.forEach(id => {
     const el = document.getElementById(id);
-    if (el) el.src = art;
+    if (el) setArtworkSmooth(el, art);
   });
 
   const panelTitle = document.getElementById('lyrics-panel-title');
@@ -2105,29 +2201,47 @@ async function loadOverviewData() {
         return;
       }
       (data.recommendations || []).slice(0, 6).forEach(rec => {
+        const coverSrc = resolveArtUrl(rec.thumbnail);
         const card = document.createElement('div');
         card.className = 'glass-card-interactive p-4 flex flex-col justify-between';
         card.innerHTML = `
           <div>
-            <div class="flex items-center justify-between mb-2">
+            <div class="flex items-center justify-between mb-2.5">
               <span class="text-[10px] font-bold px-2 py-0.5 rounded-full badge-violet uppercase">${escapeHtml(rec.genre || 'Pop')}</span>
               <span class="text-[10px] text-brand-secondary font-medium flex items-center gap-1 font-mono tabular-nums">
                 ${Math.round((rec.confidence || 0.9) * 100)}% match
               </span>
             </div>
-            <h4 class="font-bold text-sm text-white truncate">${escapeHtml(rec.title)}</h4>
-            <p class="text-[11px] text-[#9E9EAD] truncate">${escapeHtml(rec.artist)}</p>
-            <p class="text-[10px] text-[#6B6A78] mt-2 line-clamp-2 italic">"${escapeHtml(rec.reason)}"</p>
+            <div class="flex items-center gap-3">
+              <img src="${coverSrc}" onerror="this.onerror=null;this.src=DEFAULT_LOGO" class="w-12 h-12 rounded-xl artwork-cover-img border border-brand-border/40 shrink-0 shadow">
+              <div class="min-w-0 flex-1">
+                <h4 class="font-bold text-sm text-white truncate">${escapeHtml(rec.title)}</h4>
+                <p class="text-[11px] text-[#9E9EAD] truncate">${escapeHtml(rec.artist)}</p>
+              </div>
+            </div>
+            <p class="text-[10px] text-[#6B6A78] mt-2.5 line-clamp-2 italic">"${escapeHtml(rec.reason)}"</p>
           </div>
           <div class="flex items-center gap-2 mt-3 pt-2.5 border-t border-brand-border/20">
-            <button onclick="sendControlAction('play', { query: '${escapeHtml(rec.artist + ' - ' + rec.title)}' })" class="flex-1 py-1.5 rounded-lg text-xs font-bold bg-brand-primary/20 text-brand-secondary hover:bg-brand-primary hover:text-white transition-all flex items-center justify-center gap-1">
+            <button type="button" data-rec-play class="flex-1 py-1.5 rounded-lg text-xs font-bold bg-brand-primary/20 text-brand-secondary hover:bg-brand-primary hover:text-white transition-all flex items-center justify-center gap-1">
               <i data-lucide="play" class="w-3 h-3 fill-current"></i> Play
             </button>
-            <button onclick="bookmarkSong('${escapeHtml(rec.title)}', '${escapeHtml(rec.artist)}')" class="p-1.5 rounded-lg bg-brand-surface border border-brand-border/30 text-[#9E9EAD] hover:text-rose-400" title="Favorite">
+            <button type="button" data-rec-fav class="p-1.5 rounded-lg bg-brand-surface border border-brand-border/30 text-[#9E9EAD] hover:text-rose-400" title="Favorite">
               <i data-lucide="heart" class="w-3.5 h-3.5"></i>
             </button>
           </div>
         `;
+        const playBtn = card.querySelector('[data-rec-play]');
+        if (playBtn) {
+          playBtn.onclick = () => sendControlAction('play', {
+            query: `${rec.title} ${rec.artist}`.trim(),
+            title: rec.title,
+            artist: rec.artist,
+            artwork: rec.thumbnail && String(rec.thumbnail).startsWith('http') ? rec.thumbnail : '',
+            prefer_official_music: true
+          }, { replaceKey: 'playback-status', pendingMessage: `Starting "${rec.title}"...` });
+        }
+        const favBtn = card.querySelector('[data-rec-fav]');
+        if (favBtn) favBtn.onclick = () => bookmarkSong(rec.title, rec.artist, rec.thumbnail);
         container.appendChild(card);
       });
       initIcons();
@@ -2406,8 +2520,9 @@ async function bookmarkStation(st) {
   }
 }
 
-async function bookmarkSong(title, artist) {
+async function bookmarkSong(title, artist, thumbnailUrl = '') {
   try {
+    const cleanThumb = resolveArtUrl(thumbnailUrl);
     await fetch('/api/library/favorites', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2416,13 +2531,13 @@ async function bookmarkSong(title, artist) {
         item_id: `${artist} - ${title}`,
         title: title,
         subtitle: artist,
-        image_url: DEFAULT_LOGO,
+        image_url: cleanThumb,
         url: `https://www.youtube.com/results?search_query=${encodeURIComponent(artist + ' ' + title)}`
       })
     });
     showToast(`Added "${title}" to My Library!`, 'success');
   } catch (err) {
-    showToast('Failed to save favorite: ' + err, 'error');
+    showToast(formatDashboardError(err, 'Failed to save favorite.'), 'error');
   }
 }
 
@@ -2546,31 +2661,49 @@ async function loadAudiaStudioRecommendations() {
     container.innerHTML = '';
 
     (data.recommendations || []).forEach(r => {
+      const coverSrc = resolveArtUrl(r.thumbnail);
       const card = document.createElement('div');
       card.className = 'glass-card-interactive p-4 flex flex-col justify-between';
       card.innerHTML = `
         <div>
-          <div class="flex items-center justify-between mb-2">
+          <div class="flex items-center justify-between mb-2.5">
             <span class="text-[10px] font-bold px-2 py-0.5 rounded-full badge-violet uppercase">${escapeHtml(r.genre || 'Smart')}</span>
             <span class="text-[11px] text-brand-secondary font-medium flex items-center gap-1 font-mono tabular-nums">
               ${Math.round((r.confidence || 0.92) * 100)}% match
             </span>
           </div>
-          <h4 class="font-bold text-sm text-white truncate">${escapeHtml(r.title)}</h4>
-          <p class="text-xs text-[#9E9EAD] truncate">${escapeHtml(r.artist)}</p>
+          <div class="flex items-center gap-3">
+            <img src="${coverSrc}" onerror="this.onerror=null;this.src=DEFAULT_LOGO" class="w-12 h-12 rounded-xl artwork-cover-img border border-brand-border/40 shrink-0 shadow">
+            <div class="min-w-0 flex-1">
+              <h4 class="font-bold text-sm text-white truncate">${escapeHtml(r.title)}</h4>
+              <p class="text-xs text-[#9E9EAD] truncate">${escapeHtml(r.artist)}</p>
+            </div>
+          </div>
           <div class="p-2.5 rounded-xl bg-[#14131a] border border-brand-border/30 mt-3">
             <p class="text-[11px] text-brand-secondary leading-snug italic">"${escapeHtml(r.reason)}"</p>
           </div>
         </div>
         <div class="flex items-center gap-2 mt-4 pt-2.5 border-t border-brand-border/20">
-          <button onclick="sendControlAction('play', { query: '${escapeHtml(r.artist + ' - ' + r.title)}' })" class="flex-1 py-1.5 rounded-lg text-xs font-bold bg-brand-primary text-white hover:bg-purple-600 transition-all flex items-center justify-center gap-1.5">
+          <button type="button" data-audia-play class="flex-1 py-1.5 rounded-lg text-xs font-bold bg-brand-primary text-white hover:bg-purple-600 transition-all flex items-center justify-center gap-1.5">
             <i data-lucide="play" class="w-3.5 h-3.5 fill-current"></i> Play Now
           </button>
-          <button onclick="bookmarkSong('${escapeHtml(r.title)}', '${escapeHtml(r.artist)}')" class="p-2 rounded-lg bg-brand-surface border border-brand-border/30 text-[#9E9EAD] hover:text-rose-400" title="Favorite">
+          <button type="button" data-audia-fav class="p-2 rounded-lg bg-brand-surface border border-brand-border/30 text-[#9E9EAD] hover:text-rose-400" title="Favorite">
             <i data-lucide="heart" class="w-3.5 h-3.5"></i>
           </button>
         </div>
       `;
+      const playBtn = card.querySelector('[data-audia-play]');
+      if (playBtn) {
+        playBtn.onclick = () => sendControlAction('play', {
+          query: `${r.title} ${r.artist}`.trim(),
+          title: r.title,
+          artist: r.artist,
+          artwork: r.thumbnail && String(r.thumbnail).startsWith('http') ? r.thumbnail : '',
+          prefer_official_music: true
+        }, { replaceKey: 'playback-status', pendingMessage: `Starting "${r.title}"...` });
+      }
+      const favBtn = card.querySelector('[data-audia-fav]');
+      if (favBtn) favBtn.onclick = () => bookmarkSong(r.title, r.artist, r.thumbnail);
       container.appendChild(card);
     });
     initIcons();

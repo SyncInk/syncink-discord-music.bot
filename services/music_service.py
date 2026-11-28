@@ -455,11 +455,16 @@ class MusicService:
         channel_low = channel.lower()
         q_low = (query or "").lower()
 
+        url_low = str(entry.get("webpage_url") or entry.get("url") or "").lower()
+        if "/shorts/" in url_low:
+            return -9999.0
+
         banned_terms = (
             "jukebox", "nonstop", "non-stop", "mashup", "slowed", "reverb",
             "nightcore", "8d audio", "bass boosted", "karaoke", "reaction",
-            "whatsapp status", "full movie", "trailer", "vlog", "episode",
-            "1 hour", "8 hours", "#shorts", "shorts", "ringtone",
+            "whatsapp status", "status video", "full movie", "trailer", "teaser",
+            "vlog", "episode", "podcast", "interview", "gameplay", "compilation",
+            "1 hour", "8 hours", "#shorts", "shorts", "reels", "ringtone",
         )
         for bad in banned_terms:
             if bad in title_low and bad not in q_low:
@@ -516,16 +521,25 @@ class MusicService:
         requester: discord.Member,
         platform: str = "auto",
         limit: int = 1,
-        prefer_official: bool = False,
+        prefer_official: Optional[bool] = None,
         expected_duration: Optional[int] = None,
         expected_title: Optional[str] = None,
         expected_artist: Optional[str] = None,
         expected_artwork: Optional[str] = None,
     ) -> List[Track]:
-        """Extracts playable Tracks using yt-dlp with official Spotify API & oEmbed fallback."""
+        """Extracts playable Tracks using yt-dlp with official Spotify API, official scoring, and square cover resolution."""
+        from services.artwork_service import ArtworkService, is_fallback_artwork, is_unofficial_video_artwork
+
         query = query.strip()
+        if "/shorts/" in query.lower():
+            return []
+
         detected_platform = platform.lower()
-        forced_thumbnail = expected_artwork if (expected_artwork and str(expected_artwork).startswith("http")) else None
+        forced_thumbnail = (
+            expected_artwork
+            if (expected_artwork and not is_fallback_artwork(expected_artwork) and not is_unofficial_video_artwork(expected_artwork))
+            else None
+        )
 
         # Check for Spotify links / URIs
         from services.spotify import SpotifyResolver
@@ -577,19 +591,22 @@ class MusicService:
             detected_platform = "youtube"
 
         search_query = query
-        use_official_scoring = (
-            prefer_official
-            and limit == 1
-            and not query.startswith("http://")
+        is_text_music_query = (
+            not query.startswith("http://")
             and not query.startswith("https://")
-            and detected_platform != "soundcloud"
+            and not query.lower().startswith("radio:")
+            and detected_platform not in ("soundcloud", "radio")
         )
+        effective_prefer_official = prefer_official if prefer_official is not None else is_text_music_query
+        use_official_scoring = effective_prefer_official and limit == 1 and is_text_music_query
         if not query.startswith("http://") and not query.startswith("https://"):
             if detected_platform == "soundcloud":
                 search_query = f"scsearch{limit}:{query}"
             elif use_official_scoring:
                 official_term = query if any(k in query.lower() for k in ("official", "audio", "topic")) else f"{query} official audio"
                 search_query = f"ytsearch5:{official_term}"
+            elif is_text_music_query and limit > 1:
+                search_query = f"ytsearch{max(limit, 8)}:{query}"
             else:
                 search_query = f"ytsearch{limit}:{query}"
 
@@ -641,12 +658,29 @@ class MusicService:
             return []
 
         entries = [e for e in (info.get("entries") if "entries" in info else [info]) if e]
+        # Never surface YouTube Shorts anywhere in search or playback
+        entries = [
+            e for e in entries
+            if "/shorts/" not in str(e.get("webpage_url") or e.get("url") or "").lower()
+        ]
         if use_official_scoring and len(entries) > 1:
             entries.sort(
                 key=lambda item: self._score_official_candidate(item, query, expected_duration=expected_duration),
                 reverse=True,
             )
             entries = [entries[0]]
+        elif is_text_music_query and limit > 1 and entries:
+            clean_entries = [
+                e for e in entries
+                if self._score_official_candidate(e, query, expected_duration=expected_duration) > -1000.0
+            ]
+            if clean_entries:
+                clean_entries.sort(
+                    key=lambda item: self._score_official_candidate(item, query, expected_duration=expected_duration),
+                    reverse=True,
+                )
+                entries = clean_entries[:limit]
+
         tracks: List[Track] = []
 
         for entry in entries:
@@ -664,13 +698,29 @@ class MusicService:
             if entry.get("id") and (not isinstance(raw_url, str) or not raw_url.startswith("http")):
                 raw_url = f"https://www.youtube.com/watch?v={entry['id']}"
             webpage_url = raw_url
+            if "/shorts/" in str(webpage_url).lower():
+                continue
             stream_url = entry.get("url") or webpage_url
             thumb = forced_thumbnail or entry.get("thumbnail")
             if not thumb and entry.get("thumbnails"):
                 thumb = entry["thumbnails"][-1].get("url")
-            if not thumb and entry.get("id"):
-                thumb = f"https://i.ytimg.com/vi/{entry['id']}/hqdefault.jpg"
             is_live = bool(entry.get("is_live", False))
+
+            if thumb and (is_fallback_artwork(thumb) or is_unofficial_video_artwork(thumb)):
+                thumb = None
+            if not thumb and not is_live and detected_platform != "radio":
+                try:
+                    official = await ArtworkService.resolve_official_artwork(
+                        c_title or raw_title,
+                        artist,
+                        webpage_url,
+                        existing_thumb=None,
+                        platform=detected_platform,
+                    )
+                    if official and not is_fallback_artwork(official) and not is_unofficial_video_artwork(official):
+                        thumb = official
+                except Exception:
+                    pass
 
             if not webpage_url:
                 continue
@@ -755,8 +805,11 @@ class MusicService:
             track.stream_url = info["url"]
             track._stream_resolved_at = time.time()
             track.is_live = bool(info.get("is_live", track.is_live))
-            if not track.thumbnail and info.get("thumbnail"):
-                track.thumbnail = info["thumbnail"]
+            if not track.thumbnail:
+                from services.artwork_service import is_fallback_artwork, is_unofficial_video_artwork
+                cand_thumb = info.get("thumbnail")
+                if cand_thumb and not is_fallback_artwork(cand_thumb) and not is_unofficial_video_artwork(cand_thumb):
+                    track.thumbnail = cand_thumb
             return track.stream_url
 
         def _do_extract(extract_opts, target_url):
@@ -797,10 +850,25 @@ class MusicService:
         track.stream_url = info["url"]
         track._stream_resolved_at = time.time()
         track.is_live = bool(info.get("is_live", track.is_live))
-        if info.get("thumbnail"):
-            track.thumbnail = info["thumbnail"]
-        elif not track.thumbnail and info.get("thumbnails"):
-            track.thumbnail = info["thumbnails"][-1].get("url")
+        from services.artwork_service import is_fallback_artwork, is_unofficial_video_artwork, ArtworkService
+        if is_fallback_artwork(track.thumbnail) or is_unofficial_video_artwork(track.thumbnail):
+            cand = info.get("thumbnail")
+            if not cand and info.get("thumbnails"):
+                cand = info["thumbnails"][-1].get("url")
+            if cand and not is_fallback_artwork(cand) and not is_unofficial_video_artwork(cand):
+                track.thumbnail = cand
+            elif not track.is_live and not track.is_radio:
+                official = await ArtworkService.resolve_official_artwork(
+                    track.clean_title or track.title,
+                    track.author or "",
+                    track.url or "",
+                    existing_thumb=None,
+                    platform=track.platform or "youtube",
+                )
+                if official and not is_fallback_artwork(official) and not is_unofficial_video_artwork(official):
+                    track.thumbnail = official
+                elif is_unofficial_video_artwork(track.thumbnail):
+                    track.thumbnail = None
         return track.stream_url
 
     def create_audio_source(

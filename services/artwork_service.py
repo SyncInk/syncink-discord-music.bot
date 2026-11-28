@@ -1,12 +1,27 @@
 import asyncio
+import colorsys
+import io
+import ipaddress
 import re
 import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 import aiohttp
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
 from utils.logger import log
 
 DEFAULT_LOGO_URL = "static/syncink-main.jpg"
+
+DEFAULT_COVER_THEME: Dict[str, Any] = {
+    "primary": "#8055D9",
+    "secondary": "#B9A2F2",
+    "primary_rgb": "128, 85, 217",
+    "secondary_rgb": "185, 162, 242",
+    "is_default": True,
+}
 
 _GENERIC_AUTHORS = {
     "", "artist", "unknown artist", "various artists", "song", "radio", "unknown"
@@ -30,6 +45,23 @@ def is_fallback_artwork(url: Optional[str]) -> bool:
     return ("74l9su.png" in cleaned) or ("radio-bot.jpg" in cleaned) or ("syncink-main.jpg" in cleaned)
 
 
+def is_unofficial_video_artwork(url: Optional[str]) -> bool:
+    """Returns True for YouTube landscape/vertical video or Shorts thumbnails that should upgrade to square album art."""
+    if not url or not isinstance(url, str):
+        return False
+    low = url.strip().lower()
+    return any(
+        host in low
+        for host in (
+            "ytimg.com",
+            "img.youtube.com",
+            "yt3.ggpht.com",
+            "youtube.com/",
+            "youtu.be/",
+        )
+    )
+
+
 def extract_youtube_poster(url: Optional[str]) -> Optional[str]:
     """Derives the deterministic YouTube high-quality video poster URL from a watch/short link."""
     if not url or not isinstance(url, str):
@@ -47,9 +79,12 @@ class ArtworkService:
     instead of falling back to the generic bot icon.
     """
     _cache: Dict[str, Tuple[float, Optional[str]]] = {}
+    _theme_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
     _MAX_CACHE = 2000
+    _MAX_THEME_CACHE = 500
     _POSITIVE_TTL = 43200.0  # 12 hours
     _NEGATIVE_TTL = 600.0    # 10 minutes
+    _THEME_TTL = 86400.0     # 24 hours
 
     @classmethod
     def _clean_terms(cls, title: str, author: str) -> Tuple[str, str]:
@@ -177,11 +212,9 @@ class ArtworkService:
         platform: str = "",
         session: Optional[aiohttp.ClientSession] = None,
     ) -> Optional[str]:
-        """Resolves official cover artwork URL for a song; returns None if unavailable."""
-        if existing_thumb and not is_fallback_artwork(existing_thumb):
+        """Resolves square official album/single artwork URL (iTunes/Deezer) and rejects YouTube video frames."""
+        if existing_thumb and not is_fallback_artwork(existing_thumb) and not is_unofficial_video_artwork(existing_thumb):
             return existing_thumb
-
-        yt_thumb = extract_youtube_poster(track_url)
 
         # Check live radio stations against RadioService favicons first
         if (platform or "").lower() == "radio":
@@ -192,18 +225,16 @@ class ArtworkService:
                 for st in (getattr(r_svc, "stations", None) or []):
                     if isinstance(st, dict) and str(st.get("name", "")).strip().lower() == t_low:
                         fav = st.get("favicon")
-                        if fav and not is_fallback_artwork(fav):
+                        if fav and not is_fallback_artwork(fav) and not is_unofficial_video_artwork(fav):
                             return fav
                         break
             except Exception:
                 pass
-            if yt_thumb:
-                return yt_thumb
             return None
 
         hit, cached = cls.get_cached(title, author)
         if hit:
-            return cached or yt_thumb
+            return cached
 
         async def _lookup(cli: aiohttp.ClientSession) -> Optional[str]:
             poster = await cls._fetch_itunes_poster(cli, title, author)
@@ -222,7 +253,7 @@ class ArtworkService:
                 poster = None
 
         cls.set_cached(title, author, poster)
-        return poster or yt_thumb
+        return poster
 
     @classmethod
     async def enrich_records(
@@ -236,8 +267,9 @@ class ArtworkService:
         max_network_lookups: int = 20,
     ) -> None:
         """
-        Concurrently resolves official posters for records whose thumbnail is empty or fallback logo.
-        Persists resolved URLs back to listening_history rows so subsequent requests are instant.
+        Concurrently resolves official square posters for records whose thumbnail is empty,
+        fallback logo, or an unofficial YouTube video thumbnail.
+        Persists resolved official URLs back to listening_history rows cleanly.
         """
         if not records:
             return
@@ -249,7 +281,7 @@ class ArtworkService:
             if not isinstance(rec, dict):
                 continue
             cur_thumb = rec.get(key_thumb)
-            if not is_fallback_artwork(cur_thumb):
+            if not is_fallback_artwork(cur_thumb) and not is_unofficial_video_artwork(cur_thumb):
                 continue
 
             title = str(rec.get(key_title) or "").strip()
@@ -257,19 +289,18 @@ class ArtworkService:
             t_url = str(rec.get(key_url) or "").strip()
             plat = str(rec.get("platform") or "").strip().lower()
 
-            yt_thumb = extract_youtube_poster(t_url)
             hit, cached = cls.get_cached(title, author)
             if hit:
-                if cached or yt_thumb:
-                    rec[key_thumb] = cached or yt_thumb
+                if cached and not is_fallback_artwork(cached) and not is_unofficial_video_artwork(cached):
+                    rec[key_thumb] = cached
+                elif is_unofficial_video_artwork(cur_thumb):
+                    rec[key_thumb] = DEFAULT_LOGO_URL
                 continue
 
             pair_key = cls._cache_key(title, author)
             if pair_key not in seen_pairs and len(need_lookup) < max_network_lookups:
                 seen_pairs.add(pair_key)
                 need_lookup.append((title, author, t_url, plat))
-            elif yt_thumb:
-                rec[key_thumb] = yt_thumb
 
         if need_lookup:
             sem = asyncio.Semaphore(6)
@@ -282,23 +313,25 @@ class ArtworkService:
             except Exception as err:
                 log.debug(f"[ArtworkService Enrich Batch] {err}")
 
-        # Apply newly cached results & optionally heal DB rows in background/non-blocking
+        # Apply newly cached official square results & optionally heal DB rows cleanly
         db_updates: List[Tuple[int, str]] = []
         for rec in records:
             if not isinstance(rec, dict):
                 continue
-            if not is_fallback_artwork(rec.get(key_thumb)):
+            cur_thumb = rec.get(key_thumb)
+            if not is_fallback_artwork(cur_thumb) and not is_unofficial_video_artwork(cur_thumb):
                 continue
             title = str(rec.get(key_title) or "").strip()
             author = str(rec.get(key_author) or "").strip()
-            t_url = str(rec.get(key_url) or "").strip()
             _, cached = cls.get_cached(title, author)
-            resolved = cached or extract_youtube_poster(t_url)
-            if resolved and not is_fallback_artwork(resolved):
+            resolved = cached
+            if resolved and not is_fallback_artwork(resolved) and not is_unofficial_video_artwork(resolved):
                 rec[key_thumb] = resolved
                 row_id = rec.get("id")
                 if isinstance(row_id, int) and 0 < row_id < 800000:
                     db_updates.append((row_id, resolved))
+            elif is_unofficial_video_artwork(cur_thumb):
+                rec[key_thumb] = DEFAULT_LOGO_URL
 
         if db_conn and db_updates:
             for rid, poster_url in db_updates:
@@ -310,3 +343,112 @@ class ArtworkService:
                     )
                 except Exception:
                     pass
+
+    @classmethod
+    def _is_safe_public_image_url(cls, image_url: str) -> bool:
+        try:
+            parsed = urllib.parse.urlsplit(image_url.strip())
+            if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                return False
+            host = parsed.hostname.lower().strip(".")
+            if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+                return False
+            try:
+                ip_obj = ipaddress.ip_address(host)
+                if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+                    return False
+            except ValueError:
+                pass
+            return True
+        except Exception:
+            return False
+
+    @classmethod
+    def extract_palette_from_bytes(cls, image_bytes: bytes) -> Dict[str, Any]:
+        """Computes vibrant dark-UI compatible primary & highlight accents from cover image bytes."""
+        if not image_bytes or Image is None:
+            return dict(DEFAULT_COVER_THEME)
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as im:
+                rgb_im = im.convert("RGB").resize((32, 32))
+                raw_pixels = (
+                    rgb_im.get_flattened_data()
+                    if hasattr(rgb_im, "get_flattened_data")
+                    else rgb_im.getdata()
+                )
+                pixels = list(raw_pixels)
+        except Exception:
+            return dict(DEFAULT_COVER_THEME)
+
+        # 18 hue bins weighted by vividness (avoid muddy black/gray/white cover borders)
+        bins: Dict[int, Dict[str, float]] = {}
+        for r, g, b in pixels:
+            h, s, v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+            if v < 0.18 or s < 0.18 or (s < 0.22 and v > 0.88):
+                continue
+            weight = (0.25 + s * 1.9) * (0.35 + min(v, 0.92))
+            bucket = int(h * 18) % 18
+            b_entry = bins.setdefault(bucket, {"w": 0.0, "h": 0.0, "s": 0.0, "v": 0.0})
+            b_entry["w"] += weight
+            b_entry["h"] += h * weight
+            b_entry["s"] += s * weight
+            b_entry["v"] += v * weight
+
+        if not bins:
+            return dict(DEFAULT_COVER_THEME)
+
+        best = max(bins.values(), key=lambda d: d["w"])
+        w = max(best["w"], 1e-6)
+        hue = (best["h"] / w) % 1.0
+        avg_s = best["s"] / w
+        avg_v = best["v"] / w
+
+        # Tune saturation & value so accents glow vibrantly on #101014 dark surfaces without eye strain
+        pri_s = max(0.52, min(0.86, avg_s))
+        pri_v = max(0.62, min(0.84, avg_v))
+        pr_f, pg_f, pb_f = colorsys.hsv_to_rgb(hue, pri_s, pri_v)
+        pr, pg, pb = int(round(pr_f * 255)), int(round(pg_f * 255)), int(round(pb_f * 255))
+
+        sec_s = max(0.28, pri_s * 0.62)
+        sec_v = min(0.98, max(0.86, pri_v + 0.18))
+        sr_f, sg_f, sb_f = colorsys.hsv_to_rgb(hue, sec_s, sec_v)
+        sr, sg, sb = int(round(sr_f * 255)), int(round(sg_f * 255)), int(round(sb_f * 255))
+
+        return {
+            "primary": f"#{pr:02x}{pg:02x}{pb:02x}",
+            "secondary": f"#{sr:02x}{sg:02x}{sb:02x}",
+            "primary_rgb": f"{pr}, {pg}, {pb}",
+            "secondary_rgb": f"{sr}, {sg}, {sb}",
+            "is_default": False,
+        }
+
+    @classmethod
+    async def extract_cover_theme(cls, image_url: Optional[str]) -> Dict[str, Any]:
+        """Fetches an official song cover URL safely (cached) and derives matching UI colors."""
+        if not image_url or is_fallback_artwork(image_url) or is_unofficial_video_artwork(image_url):
+            return dict(DEFAULT_COVER_THEME)
+
+        cleaned = image_url.strip()
+        cached_entry = cls._theme_cache.get(cleaned)
+        if cached_entry and (time.time() - cached_entry[0]) <= cls._THEME_TTL:
+            return dict(cached_entry[1])
+
+        if not cls._is_safe_public_image_url(cleaned):
+            return dict(DEFAULT_COVER_THEME)
+
+        theme = dict(DEFAULT_COVER_THEME)
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2.5)) as cli:
+                async with cli.get(cleaned, headers={"User-Agent": "SyncInkRadio/2.6"}) as resp:
+                    if resp.status == 200:
+                        raw = await resp.content.read(2 * 1024 * 1024)
+                        theme = cls.extract_palette_from_bytes(raw)
+        except Exception as err:
+            log.debug(f"[ArtworkService Theme] {err}")
+
+        if len(cls._theme_cache) >= cls._MAX_THEME_CACHE:
+            oldest = sorted(cls._theme_cache.items(), key=lambda kv: kv[1][0])[: cls._MAX_THEME_CACHE // 4]
+            for k, _ in oldest:
+                cls._theme_cache.pop(k, None)
+        cls._theme_cache[cleaned] = (time.time(), dict(theme))
+        return theme

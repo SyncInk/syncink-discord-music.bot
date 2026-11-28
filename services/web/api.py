@@ -1200,6 +1200,19 @@ class DashboardAPI:
 
         user_id = user["discord_user_id"]
         recs = await AutoPlayService.get_instance().get_recommendations_for_user(user_id, limit=8)
+        try:
+            from services.artwork_service import ArtworkService
+            await ArtworkService.enrich_records(
+                recs,
+                db_conn=None,
+                key_title="title",
+                key_author="artist",
+                key_url="",
+                key_thumb="thumbnail",
+                max_network_lookups=6,
+            )
+        except Exception:
+            pass
         return aiohttp.web.json_response({
             "authenticated": True,
             "recommendations": recs
@@ -1284,6 +1297,21 @@ class DashboardAPI:
         for f in favs:
             if isinstance(f.get("created_at"), datetime):
                 f["created_at"] = f["created_at"].isoformat()
+        try:
+            song_favs = [f for f in favs if (f.get("item_type") or "").lower() == "song"]
+            if song_favs:
+                from services.artwork_service import ArtworkService
+                await ArtworkService.enrich_records(
+                    song_favs,
+                    db_conn=None,
+                    key_title="title",
+                    key_author="subtitle",
+                    key_url="url",
+                    key_thumb="image_url",
+                    max_network_lookups=6,
+                )
+        except Exception:
+            pass
         return aiohttp.web.json_response({"favorites": favs})
 
     @classmethod
@@ -1648,8 +1676,8 @@ class DashboardAPI:
         q_tokens = [w for w in re.findall(r"\w+", q_low) if len(w) >= 2]
         spam_re = re.compile(
             r"\b(karaoke|tribute|ringtone|made\s+famous|lullaby|covered\s+by|cover\s+version|nightcore|"
-            r"slowed|reverb|8d\s*audio|sped\s+up|mashup|jukebox|nonstop|non-stop|reaction|trailer|"
-            r"full\s+movie|vlog|episode|funny|news|whatsapp\s+status|shorts|podcast|gameplay)\b",
+            r"slowed|reverb|8d\s*audio|sped\s+up|mashup|jukebox|nonstop|non-stop|reaction|trailer|teaser|"
+            r"full\s+movie|vlog|episode|funny|news|whatsapp\s+status|status\s+video|shorts|reels?|unboxing|podcast|gameplay)\b",
             re.IGNORECASE,
         )
 
@@ -3137,3 +3165,11 @@ class DashboardAPI:
         data["is_paused"] = is_paused
         data["server_time"] = time.time()
         return aiohttp.web.json_response(data)
+
+    @classmethod
+    async def handle_get_artwork_theme(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
+        """Extracts Cyber-compatible primary/secondary accent RGB palette from an official song cover."""
+        from services.artwork_service import ArtworkService
+        cover_url = (request.query.get("url") or "").strip()
+        theme = await ArtworkService.extract_cover_theme(cover_url)
+        return aiohttp.web.json_response(theme)
