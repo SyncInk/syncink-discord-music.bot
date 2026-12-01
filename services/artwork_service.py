@@ -3,6 +3,7 @@ import colorsys
 import io
 import ipaddress
 import re
+import socket
 import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
@@ -345,7 +346,27 @@ class ArtworkService:
                     pass
 
     @classmethod
-    def _is_safe_public_image_url(cls, image_url: str) -> bool:
+    def _is_public_ip_address(cls, host: str) -> bool:
+        try:
+            ip_obj = ipaddress.ip_address(host)
+            return not (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast)
+        except ValueError:
+            pass
+        try:
+            infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+            if not infos:
+                return False
+            for info in infos:
+                addr = info[4][0].split("%")[0]
+                ip_obj = ipaddress.ip_address(addr)
+                if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+                    return False
+            return True
+        except Exception:
+            return True
+
+    @classmethod
+    def _is_safe_public_image_url(cls, image_url: str, resolve_dns: bool = False) -> bool:
         try:
             parsed = urllib.parse.urlsplit(image_url.strip())
             if parsed.scheme not in ("http", "https") or not parsed.hostname:
@@ -358,7 +379,8 @@ class ArtworkService:
                 if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
                     return False
             except ValueError:
-                pass
+                if resolve_dns and not cls._is_public_ip_address(host):
+                    return False
             return True
         except Exception:
             return False
@@ -370,7 +392,7 @@ class ArtworkService:
             return dict(DEFAULT_COVER_THEME)
         try:
             with Image.open(io.BytesIO(image_bytes)) as im:
-                rgb_im = im.convert("RGB").resize((32, 32))
+                rgb_im = im.convert("RGB").resize((36, 36))
                 raw_pixels = (
                     rgb_im.get_flattened_data()
                     if hasattr(rgb_im, "get_flattened_data")
@@ -380,14 +402,14 @@ class ArtworkService:
         except Exception:
             return dict(DEFAULT_COVER_THEME)
 
-        # 18 hue bins weighted by vividness (avoid muddy black/gray/white cover borders)
+        # 24 hue bins weighted by chromatic vibrancy so fiery/warm posters (orange/red/gold/teal) match accurately
         bins: Dict[int, Dict[str, float]] = {}
         for r, g, b in pixels:
             h, s, v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
-            if v < 0.18 or s < 0.18 or (s < 0.22 and v > 0.88):
+            if v < 0.14 or s < 0.20 or (s < 0.25 and v > 0.90):
                 continue
-            weight = (0.25 + s * 1.9) * (0.35 + min(v, 0.92))
-            bucket = int(h * 18) % 18
+            weight = (0.18 + (s ** 1.4) * 2.4) * (0.35 + min(v, 0.94))
+            bucket = int(h * 24) % 24
             b_entry = bins.setdefault(bucket, {"w": 0.0, "h": 0.0, "s": 0.0, "v": 0.0})
             b_entry["w"] += weight
             b_entry["h"] += h * weight
@@ -403,14 +425,14 @@ class ArtworkService:
         avg_s = best["s"] / w
         avg_v = best["v"] / w
 
-        # Tune saturation & value so accents glow vibrantly on #101014 dark surfaces without eye strain
-        pri_s = max(0.52, min(0.86, avg_s))
-        pri_v = max(0.62, min(0.84, avg_v))
+        # Preserve dominant saturation & luminous highlight contrast against dark surfaces
+        pri_s = max(0.56, min(0.90, avg_s))
+        pri_v = max(0.64, min(0.86, avg_v))
         pr_f, pg_f, pb_f = colorsys.hsv_to_rgb(hue, pri_s, pri_v)
         pr, pg, pb = int(round(pr_f * 255)), int(round(pg_f * 255)), int(round(pb_f * 255))
 
-        sec_s = max(0.28, pri_s * 0.62)
-        sec_v = min(0.98, max(0.86, pri_v + 0.18))
+        sec_s = max(0.32, pri_s * 0.65)
+        sec_v = min(0.98, max(0.88, pri_v + 0.16))
         sr_f, sg_f, sb_f = colorsys.hsv_to_rgb(hue, sec_s, sec_v)
         sr, sg, sb = int(round(sr_f * 255)), int(round(sg_f * 255)), int(round(sb_f * 255))
 
@@ -423,6 +445,30 @@ class ArtworkService:
         }
 
     @classmethod
+    async def fetch_safe_image_bytes(cls, image_url: Optional[str]) -> Optional[Tuple[bytes, str]]:
+        """Safely downloads public cover image bytes (used for theme extraction and same-origin proxy)."""
+        if not image_url or is_fallback_artwork(image_url) or is_unofficial_video_artwork(image_url):
+            return None
+        cleaned = image_url.strip()
+        if not cls._is_safe_public_image_url(cleaned, resolve_dns=True):
+            return None
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3.5)) as cli:
+                async with cli.get(cleaned, headers={"User-Agent": "SyncInkRadio/2.6"}) as resp:
+                    if resp.status != 200:
+                        return None
+                    ctype = (resp.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip().lower()
+                    if not ctype.startswith("image/"):
+                        return None
+                    raw = await resp.content.read(3 * 1024 * 1024)
+                    if not raw:
+                        return None
+                    return raw, ctype
+        except Exception as err:
+            log.debug(f"[ArtworkService Fetch] {err}")
+        return None
+
+    @classmethod
     async def extract_cover_theme(cls, image_url: Optional[str]) -> Dict[str, Any]:
         """Fetches an official song cover URL safely (cached) and derives matching UI colors."""
         if not image_url or is_fallback_artwork(image_url) or is_unofficial_video_artwork(image_url):
@@ -433,18 +479,13 @@ class ArtworkService:
         if cached_entry and (time.time() - cached_entry[0]) <= cls._THEME_TTL:
             return dict(cached_entry[1])
 
-        if not cls._is_safe_public_image_url(cleaned):
+        if not cls._is_safe_public_image_url(cleaned, resolve_dns=True):
             return dict(DEFAULT_COVER_THEME)
 
         theme = dict(DEFAULT_COVER_THEME)
-        try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2.5)) as cli:
-                async with cli.get(cleaned, headers={"User-Agent": "SyncInkRadio/2.6"}) as resp:
-                    if resp.status == 200:
-                        raw = await resp.content.read(2 * 1024 * 1024)
-                        theme = cls.extract_palette_from_bytes(raw)
-        except Exception as err:
-            log.debug(f"[ArtworkService Theme] {err}")
+        fetched = await cls.fetch_safe_image_bytes(cleaned)
+        if fetched:
+            theme = cls.extract_palette_from_bytes(fetched[0])
 
         if len(cls._theme_cache) >= cls._MAX_THEME_CACHE:
             oldest = sorted(cls._theme_cache.items(), key=lambda kv: kv[1][0])[: cls._MAX_THEME_CACHE // 4]

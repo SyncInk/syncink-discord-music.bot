@@ -257,8 +257,9 @@ class MusicPlayerLayoutView(discord.ui.LayoutView):
         row = discord.ui.ActionRow(self.btn_pause_resume, self.btn_prev, self.btn_skip, self.btn_stop, self.btn_queue)
         items = [sec, row]
 
-        # 2b. Like & Dislike Action Row (Displayed when AutoPlay is active)
-        if self.queue.autoplay:
+        # 2b. Like & Dislike Action Row (Displayed ONLY when current track was selected by AutoPlay)
+        is_autoplay_track = bool(getattr(current, "is_autoplay", False))
+        if is_autoplay_track:
             self.btn_like = discord.ui.Button(
                 label="Like",
                 emoji=EmojiPartials.LIKE,
@@ -283,7 +284,7 @@ class MusicPlayerLayoutView(discord.ui.LayoutView):
         items.append(sep)
 
         # 4. Requester / AutoPlay footer (Support Bot writing format)
-        if self.queue.autoplay:
+        if is_autoplay_track:
             genre_info = "Smart Selection"
             if getattr(self.queue, "last_autoplay_meta", None) and isinstance(self.queue.last_autoplay_meta, dict):
                 genre_info = self.queue.last_autoplay_meta.get("genre") or self.queue.last_autoplay_meta.get("mood") or "Smart Selection"
@@ -2750,9 +2751,11 @@ class Music(commands.Cog):
                         queue.session_artists.append(track.author)
                         queue.session_artists = queue.session_artists[-20:]
                         if track.requested_by and hasattr(track.requested_by, "id"):
-                            AutoPlayService.get_instance().record_track_play(track.requested_by.id, track, manual=not queue.autoplay)
+                            AutoPlayService.get_instance().record_track_play(
+                                track.requested_by.id, track, manual=not getattr(track, "is_autoplay", False)
+                            )
                         if queue.autoplay:
-                            AutoPlayService.get_instance().trigger_prefetch(queue, self.service)
+                            AutoPlayService.get_instance().trigger_prefetch(queue, self.service, bot=self.bot)
                 return True
             except Exception as play_err:
                 log.error(f"[Playback Play Error] {play_err}")

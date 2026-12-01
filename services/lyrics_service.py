@@ -12,7 +12,12 @@ _NOISE_BRACKETS_RE = re.compile(
 )
 _FEAT_TAIL_RE = re.compile(r"\s+(?:feat\.?|ft\.?|featuring)\s+.*$", re.IGNORECASE)
 _LRC_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]")
+_LRC_OFFSET_RE = re.compile(r"\[offset:\s*([+-]?\d+)\s*\]", re.IGNORECASE)
 _INLINE_WORD_TIME_RE = re.compile(r"<\d{1,3}:\d{2}(?:\.\d{1,3})?>")
+_VERSION_QUALIFIERS = (
+    "lofi", "slowed", "reverb", "remix", "unplugged", "reprise",
+    "acoustic", "rock version", "rock", "instrumental", "live", "cover", "mashup",
+)
 _GENERIC_UPLOADERS = {
     "", "artist", "unknown artist", "various artists", "youtube", "youtube music",
     "t-series", "sony music", "sony music india", "zee music company", "tips official",
@@ -36,8 +41,18 @@ def clean_lyrics_metadata(title: str, author: str = "") -> Tuple[str, str]:
     t = _NOISE_BRACKETS_RE.sub("", t).strip()
     t = re.sub(r"\s+", " ", t).strip()
 
-    # If title carries "Artist - Song", split cleanly when author is empty/generic
-    if " - " in t:
+    # If title contains pipe metadata segments (e.g. Bollywood YouTube titles), leverage track_cleaner
+    if "|" in t:
+        try:
+            from services.track_cleaner import clean_track_metadata
+            tc_title, tc_artist = clean_track_metadata(t, a)
+            if tc_title:
+                t = tc_title
+            if tc_artist and (not a or a.lower() in tc_artist.lower() or len(tc_artist) > len(a)):
+                a = tc_artist
+        except Exception:
+            t = t.split("|", 1)[0].strip()
+    elif " - " in t:
         parts = [p.strip() for p in t.split(" - ", 1)]
         if parts[0] and parts[1]:
             if not a:
@@ -45,10 +60,6 @@ def clean_lyrics_metadata(title: str, author: str = "") -> Tuple[str, str]:
                 t = parts[1]
             elif a.lower() in parts[0].lower() or parts[0].lower() in a.lower():
                 t = parts[1]
-
-    # Remove trailing " | Movie/Label" segments from Bollywood/YouTube titles
-    if "|" in t:
-        t = t.split("|", 1)[0].strip()
 
     t = _FEAT_TAIL_RE.sub("", t).strip()
     a = _FEAT_TAIL_RE.sub("", a).strip()
@@ -58,10 +69,19 @@ def clean_lyrics_metadata(title: str, author: str = "") -> Tuple[str, str]:
 def parse_lrc(lrc_text: str) -> List[Dict[str, Any]]:
     """
     Parses LRC synchronized lyrics into sorted entries: [{"time": float_seconds, "text": str}].
-    Supports multiple timestamps per line and enhanced inline word-timing cleanup.
+    Supports multiple timestamps per line, [offset:±ms] timing shift headers, and enhanced inline cleanup.
     """
     if not lrc_text or not isinstance(lrc_text, str):
         return []
+
+    offset_ms = 0
+    offset_match = _LRC_OFFSET_RE.search(lrc_text)
+    if offset_match:
+        try:
+            offset_ms = int(offset_match.group(1))
+        except (ValueError, TypeError):
+            offset_ms = 0
+    offset_sec = offset_ms / 1000.0
 
     parsed: List[Dict[str, Any]] = []
     for raw_line in lrc_text.splitlines():
@@ -82,7 +102,9 @@ def parse_lrc(lrc_text: str) -> List[Dict[str, Any]]:
                 ms = int(frac_raw.ljust(2, "0")) * 10
             else:
                 ms = int(frac_raw[:3])
-            total_sec = round(mins * 60 + secs + ms / 1000.0, 3)
+            raw_sec = mins * 60 + secs + ms / 1000.0
+            # LRC [offset:+ms] shifts lyrics earlier by offset_ms; negative values delay lyrics
+            total_sec = max(0.0, round(raw_sec - offset_sec, 3))
             parsed.append({"time": total_sec, "text": lyric_body})
 
     parsed.sort(key=lambda item: item["time"])
@@ -217,10 +239,13 @@ class LyricsService:
 
                 t_low = (target_title or "").lower()
                 a_low = (target_artist or "").lower()
+                t_tokens = {tok for tok in re.findall(r"\w+", t_low) if len(tok) >= 2}
+                a_tokens = {tok for tok in re.findall(r"\w+", a_low) if len(tok) >= 2}
+                q_ctx = f"{t_low} {a_low}"
                 best_item = None
-                best_score = -1.0
+                best_score = -9999.0
 
-                for it in items[:15]:
+                for it in items[:20]:
                     if not isinstance(it, dict):
                         continue
                     has_sync = bool((it.get("syncedLyrics") or "").strip())
@@ -228,28 +253,48 @@ class LyricsService:
                     if not (has_sync or has_plain):
                         continue
 
-                    score = 0.0
-                    if has_sync:
-                        score += 50.0
-                    elif has_plain:
-                        score += 15.0
+                    score = 60.0 if has_sync else 12.0
 
                     it_title = str(it.get("trackName") or "").lower()
                     it_artist = str(it.get("artistName") or "").lower()
-                    if t_low and (t_low == it_title or t_low in it_title or it_title in t_low):
-                        score += 20.0
+                    it_album = str(it.get("albumName") or "").lower()
+
+                    if t_low and it_title == t_low:
+                        score += 32.0
+                    elif t_low and (t_low in it_title or it_title in t_low):
+                        score += 22.0
+                    elif t_tokens:
+                        it_t_tokens = set(re.findall(r"\w+", it_title))
+                        overlap_t = len(t_tokens & it_t_tokens)
+                        score += min(20.0, overlap_t * 8.0)
+
                     if a_low and (a_low == it_artist or a_low in it_artist or it_artist in a_low):
-                        score += 15.0
+                        score += 24.0
+                    elif a_tokens:
+                        it_a_tokens = set(re.findall(r"\w+", it_artist))
+                        overlap_a = len(a_tokens & it_a_tokens)
+                        if overlap_a > 0:
+                            score += min(24.0, overlap_a * 12.0)
+
+                    # Penalize mismatched remix / lofi / acoustic / reprise versions when not asked for
+                    meta_haystack = f"{it_title} {it_album} {it_artist}"
+                    for qual in _VERSION_QUALIFIERS:
+                        if qual in meta_haystack and qual not in q_ctx:
+                            score -= 45.0
 
                     it_dur = float(it.get("duration") or 0)
                     if duration > 0 and it_dur > 0:
-                        diff = abs(duration - it_dur)
-                        if diff <= 3:
-                            score += 25.0
-                        elif diff <= 8:
+                        diff = abs(float(duration) - it_dur)
+                        if diff <= 2.0:
+                            score += 95.0
+                        elif diff <= 4.5:
+                            score += 75.0
+                        elif diff <= 8.0:
+                            score += 45.0
+                        elif diff <= 15.0:
                             score += 15.0
-                        elif diff > 25:
-                            score -= 20.0
+                        elif diff > 20.0:
+                            score -= 75.0
 
                     if score > best_score:
                         best_score = score
@@ -329,25 +374,37 @@ class LyricsService:
             return dict(cached)
 
         result: Optional[Dict[str, Any]] = None
-        timeout = aiohttp.ClientTimeout(total=4.5)
+        plain_fallback: Optional[Dict[str, Any]] = None
+        timeout = aiohttp.ClientTimeout(total=5.0)
         try:
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                # 1. Exact match when artist and title are known
+                # 1. Exact match when artist and title are known — keep searching if exact only returned plain (unsynced) lyrics!
                 if c_artist:
-                    result = await self._query_lrclib_exact(session, c_title, c_artist, duration)
-                # 2. If exact failed (or no artist provided), run ranked search
-                if not result or not result.get("found"):
+                    exact = await self._query_lrclib_exact(session, c_title, c_artist, duration)
+                    if exact and exact.get("found"):
+                        if exact.get("synced"):
+                            result = exact
+                        else:
+                            plain_fallback = exact
+                # 2. If synced exact failed (or no synced lines yet), run duration-weighted ranked search
+                if not result or not result.get("synced"):
                     q = f"{c_title} {c_artist}".strip() if c_artist else c_title
                     searched = await self._query_lrclib_search(session, q, c_title, c_artist, duration)
                     if searched and searched.get("found"):
-                        result = searched
-                    elif result is None and searched is not None:
-                        result = searched
-                # 3. Title-only search fallback in case noisy author poisoned search
-                if (not result or not result.get("found")) and c_artist:
+                        if searched.get("synced"):
+                            result = searched
+                        elif not plain_fallback:
+                            plain_fallback = searched
+                # 3. Title-only search fallback in case noisy/partial author missed synced entries (e.g. Bollywood OSTs)
+                if (not result or not result.get("synced")) and c_artist:
                     searched_title = await self._query_lrclib_search(session, c_title, c_title, c_artist, duration)
                     if searched_title and searched_title.get("found"):
-                        result = searched_title
+                        if searched_title.get("synced"):
+                            result = searched_title
+                        elif not plain_fallback:
+                            plain_fallback = searched_title
+                if not result and plain_fallback:
+                    result = plain_fallback
                 # 4. Lyrics.ovh plain-text fallback
                 if (not result or not result.get("found")) and c_artist:
                     ovh = await self._query_lyrics_ovh(session, c_title, c_artist)

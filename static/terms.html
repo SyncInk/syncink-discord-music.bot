@@ -44,35 +44,36 @@
       border-bottom: 1px solid var(--border-subtle);
     }
     .header-inner {
-      max-width: 960px;
+      max-width: 1120px;
       margin: 0 auto;
-      padding: 0 20px;
-      height: 64px;
+      padding: 12px 24px;
+      min-height: 68px;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: 12px 18px;
     }
     .brand {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 11px;
       text-decoration: none;
       color: var(--text-primary);
       white-space: nowrap;
     }
     .brand img {
-      width: 32px;
-      height: 32px;
-      border-radius: 8px;
+      width: 34px;
+      height: 34px;
+      border-radius: 999px;
       object-fit: cover;
-      border: 1px solid var(--border-subtle);
+      border: 1px solid rgba(185, 162, 242, 0.35);
     }
-    .brand-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+    .brand-title { font-size: 15.5px; font-weight: 700; letter-spacing: -0.015em; }
     nav {
       display: flex;
       align-items: center;
-      gap: 18px;
+      gap: 6px;
       overflow-x: auto;
       scrollbar-width: none;
     }
@@ -82,11 +83,19 @@
       text-decoration: none;
       font-size: 13px;
       font-weight: 500;
+      padding: 6px 12px;
+      border-radius: 10px;
+      border: 1px solid transparent;
       white-space: nowrap;
-      transition: color 0.16s ease;
+      transition: color 0.16s ease, background-color 0.16s ease, border-color 0.16s ease;
     }
-    nav a:hover { color: var(--text-primary); }
-    nav a.active { color: var(--accent-soft); font-weight: 600; }
+    nav a:hover { color: var(--text-primary); background: rgba(255, 255, 255, 0.05); }
+    nav a.active {
+      color: #ffffff;
+      background: rgba(128, 85, 217, 0.20);
+      border-color: rgba(185, 162, 242, 0.38);
+      font-weight: 600;
+    }
     .btn-support {
       display: inline-flex;
       align-items: center;
@@ -94,9 +103,9 @@
       background: #5865F2;
       border: 1px solid rgba(255, 255, 255, 0.14);
       color: #ffffff;
-      padding: 7px 13px;
-      border-radius: 10px;
-      font-size: 12px;
+      padding: 8px 14px;
+      border-radius: 11px;
+      font-size: 12.5px;
       font-weight: 600;
       text-decoration: none;
       white-space: nowrap;
@@ -108,10 +117,10 @@
     .btn-support:active { transform: scale(0.98); }
     main {
       flex: 1;
-      max-width: 820px;
+      max-width: 920px;
       width: 100%;
       margin: 0 auto;
-      padding: 44px 20px 72px;
+      padding: 36px 24px 72px;
     }
     .doc-tag {
       display: inline-flex;
@@ -166,20 +175,47 @@
       color: var(--text-secondary);
     }
     .check { color: var(--emerald); flex-shrink: 0; margin-top: 2px; }
-    section { margin-bottom: 30px; }
+    .toc-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 26px;
+    }
+    .toc-link {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      padding: 6px 12px;
+      border-radius: 999px;
+      text-decoration: none;
+      transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+    }
+    .toc-link:hover { color: #ffffff; border-color: var(--border-hover); background: var(--bg-elevated); }
+    section {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 16px;
+      padding: 22px 24px;
+      margin-bottom: 16px;
+      scroll-margin-top: 84px;
+    }
     section h2 {
-      font-size: 18px;
+      font-size: 17px;
       font-weight: 600;
       letter-spacing: -0.01em;
       margin-bottom: 10px;
       color: var(--text-primary);
     }
     section p, section li {
-      font-size: 14px;
+      font-size: 14.5px;
+      line-height: 1.72;
       color: var(--text-secondary);
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
-    section ul { margin-left: 20px; margin-bottom: 14px; }
+    section p:last-child, section ul:last-child, section li:last-child { margin-bottom: 0; }
+    section ul { margin-left: 20px; margin-bottom: 10px; }
     strong { color: var(--text-primary); font-weight: 600; }
     a.inline-link { color: var(--accent-soft); text-decoration: none; border-bottom: 1px solid rgba(185, 162, 242, 0.3); }
     a.inline-link:hover { color: #fff; border-bottom-color: var(--accent-soft); }
@@ -212,10 +248,18 @@
       transition: color 0.15s ease;
     }
     .footer-links a:hover { color: var(--accent-soft); }
+    @media (max-width: 900px) {
+      nav {
+        order: 3;
+        flex-basis: 100%;
+        padding-top: 10px;
+        border-top: 1px solid rgba(128, 85, 217, 0.14);
+      }
+    }
     @media (max-width: 640px) {
-      .header-inner { padding: 0 14px; }
-      .btn-support span { display: none; }
-      main { padding: 28px 16px 56px; }
+      .header-inner { padding: 10px 14px; }
+      main { padding: 26px 14px 56px; }
+      section { padding: 18px 18px; }
     }
   </style>
 </head>
@@ -267,12 +311,21 @@
       </ul>
     </div>
 
-    <section>
+    <div class="toc-bar" aria-label="Section shortcuts">
+      <a class="toc-link" href="#terms-acceptance">1. Acceptance</a>
+      <a class="toc-link" href="#terms-permitted">2. Permitted Use</a>
+      <a class="toc-link" href="#terms-prohibited">3. Prohibited Conduct</a>
+      <a class="toc-link" href="#terms-ip">4. Intellectual Property</a>
+      <a class="toc-link" href="#terms-availability">5. Availability</a>
+      <a class="toc-link" href="#terms-enforcement">6. Enforcement</a>
+    </div>
+
+    <section id="terms-acceptance">
       <h2>1. Acceptance of Terms</h2>
       <p>By inviting <strong>SyncInk Radio</strong> to a Discord server, issuing commands, or accessing the web dashboard at <a href="https://syncink.site" class="inline-link">syncink.site</a>, you agree to comply with these Terms of Use. If you do not agree, remove the bot from your server and discontinue dashboard access.</p>
     </section>
 
-    <section>
+    <section id="terms-permitted">
       <h2>2. Permitted Usage</h2>
       <ul>
         <li>Streaming public live radio stations listed via the Radio-Browser community directory.</li>
@@ -281,7 +334,7 @@
       </ul>
     </section>
 
-    <section>
+    <section id="terms-prohibited">
       <h2>3. Prohibited Conduct</h2>
       <ul>
         <li><strong>Abuse & Rate Flooding:</strong> Automated spamming of commands, REST API abuse, or deliberate exhaustion of audio streaming pipelines.</li>
@@ -290,17 +343,17 @@
       </ul>
     </section>
 
-    <section>
+    <section id="terms-ip">
       <h2>4. Intellectual Property</h2>
       <p>SyncInk Radio's codebase, Audia AI engine, dashboard layout, and branding assets belong to SyncInk. Third-party services and names (including Discord, Spotify, and Radio-Browser) remain property of their respective owners. SyncInk does not claim ownership over third-party audio broadcasts.</p>
     </section>
 
-    <section>
+    <section id="terms-availability">
       <h2>5. Service Availability</h2>
       <p>SyncInk Radio is offered on an <strong>as-is</strong> and <strong>as-available</strong> basis. Upstream Discord voice gateway disruptions, ISP routing changes, or maintenance updates may temporarily affect playback. Current service metrics are reported honestly in real time on our <a href="./status" class="inline-link" data-nav="status">Status Page</a>.</p>
     </section>
 
-    <section>
+    <section id="terms-enforcement">
       <h2>6. Enforcement & Contact</h2>
       <p>We may restrict access for users or guilds engaging in abuse or violating Discord policies. Appeals and inquiries can be submitted in the <a href="https://discord.gg/PmxfJwmQuB" target="_blank" rel="noopener" class="inline-link">Official Discord Support Server</a>.</p>
     </section>

@@ -47,7 +47,7 @@
   <script src="https://unpkg.com/lucide@latest"></script>
   
   <!-- Custom Cyber Violet Stylesheet -->
-  <link rel="stylesheet" href="static/style.css?v=3.6.0">
+  <link rel="stylesheet" href="static/style.css?v=3.7.0">
 </head>
 <body class="bg-[#101014] text-white flex h-screen overflow-hidden antialiased select-none font-sans">
 
@@ -64,7 +64,7 @@
     <div class="sidebar-brand-row flex items-center gap-3 px-2 py-1.5 mb-4 overflow-hidden">
       <div class="sidebar-brand-link flex items-center gap-3 min-w-0 flex-1 px-1 py-1 cursor-pointer rounded-xl hover:bg-white/[0.03] transition-colors" onclick="navigateTo('overview')" title="SyncInk Radio">
         <div class="relative shrink-0">
-          <img src="static/radio-bot.jpg" alt="SyncInk Radio Logo" class="w-10 h-10 rounded-full border border-brand-primary/50 object-cover shadow-md">
+          <img src="static/radio-bot.jpg" alt="SyncInk Radio Logo" class="nav-cover-ring w-10 h-10 rounded-full border border-brand-primary/50 object-cover shadow-md">
           <span class="absolute -bottom-0.5 -right-0.5 w-3 h-3 bg-emerald-400 border-2 border-[#14131a] rounded-full"></span>
         </div>
         <div class="brand-meta min-w-0">
@@ -387,7 +387,7 @@
   <div class="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-[#101014]">
 
     <!-- Top Navigation Bar -->
-    <header class="relative z-50 h-16 border-b border-brand-border/30 bg-[#14131a]/85 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between shrink-0">
+    <header id="main-topbar" class="relative z-50 h-16 border-b border-brand-border/30 bg-[#14131a]/85 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between shrink-0">
       <div class="flex items-center gap-2.5 sm:gap-3.5">
         <!-- Mobile Menu Toggle -->
         <button id="btn-mobile-menu" class="md:hidden p-2 rounded-xl text-[#9E9EAD] hover:text-white hover:bg-brand-surface" onclick="toggleMobileMenu()" aria-label="Open Navigation">
@@ -1229,27 +1229,27 @@
     </main>
 
     <!-- ==================== UPCOMING SONG FLOATING NOTIFICATION (10s BEFORE TRACK ENDS) ==================== -->
-    <div id="upcoming-track-banner" class="hidden fixed bottom-20 md:bottom-28 right-3 sm:right-6 z-50 bg-[#191726]/95 backdrop-blur-xl border border-brand-primary/60 rounded-2xl shadow-2xl p-3 flex items-center gap-3 max-w-sm transition-all duration-300 animate-slide-up">
+    <div id="upcoming-track-banner" class="hidden fixed bottom-20 md:bottom-28 right-3 sm:right-6 left-3 sm:left-auto z-50 bg-[#14131a]/95 border rounded-2xl shadow-2xl p-3 flex items-center gap-3 sm:max-w-sm animate-slide-up">
       <div class="relative shrink-0">
-        <img id="upcoming-track-img" src="static/syncink-main.jpg" alt="Upcoming" class="w-11 h-11 rounded-xl object-cover border border-brand-border/40 shadow-md">
-        <span class="absolute -top-1 -right-1 w-3 h-3 bg-brand-primary rounded-full animate-ping"></span>
-        <span class="absolute -top-1 -right-1 w-3 h-3 bg-brand-secondary rounded-full border-2 border-[#191726]"></span>
+        <img id="upcoming-track-img" src="static/syncink-main.jpg" onerror="this.onerror=null;this.src=DEFAULT_LOGO" alt="Upcoming" class="w-11 h-11 rounded-xl artwork-cover-img border border-white/15 shadow-md">
+        <span class="absolute -top-1 -right-1 w-2.5 h-2.5 bg-emerald-400 rounded-full border-2 border-[#14131a]"></span>
       </div>
       <div class="min-w-0 flex-1">
-        <div class="flex items-center gap-1.5 mb-0.5">
-          <span class="text-[10px] font-semibold uppercase tracking-wider text-brand-secondary flex items-center gap-1.5">
-            <svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10v0M6.5 7v6M10 4v12M13.5 6.5v7M17 8.5v3"/></svg>
+        <div class="flex items-center flex-wrap gap-1.5 mb-0.5">
+          <span class="text-[10px] font-semibold uppercase tracking-wider flex items-center gap-1" style="color: var(--cover-secondary);">
+            <svg width="11" height="11" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10v0M6.5 7v6M10 4v12M13.5 6.5v7M17 8.5v3"/></svg>
             Up Next in <span id="upcoming-countdown" class="font-mono text-white tabular-nums">10</span>s
           </span>
+          <span id="upcoming-track-source" class="px-1.5 py-0.5 rounded-md text-[9px] font-semibold bg-white/10 text-[#E4E3F0] truncate max-w-[150px]">Smart AutoPlay</span>
         </div>
         <h5 id="upcoming-track-title" class="text-xs font-bold text-white truncate">Upcoming Song</h5>
-        <p id="upcoming-track-artist" class="text-[10px] text-[#9E9EAD] truncate">Artist</p>
+        <p id="upcoming-track-artist" class="text-[11px] text-[#B8B7C7] truncate">Artist</p>
       </div>
       <div class="flex items-center gap-1 shrink-0">
-        <button onclick="controlPlayer('skip')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-brand-primary hover:bg-purple-600 text-white transition-all shadow-md">
+        <button onclick="controlPlayer('skip')" class="theme-pill-btn px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-white transition-transform shadow-md">
           Play Now
         </button>
-        <button onclick="dismissUpcomingBanner()" class="p-1 rounded-lg text-[#9E9EAD] hover:text-white" title="Dismiss">
+        <button onclick="dismissUpcomingBanner()" class="p-1 rounded-lg text-[#9E9EAD] hover:text-white transition-colors" title="Dismiss">
           <i data-lucide="x" class="w-3.5 h-3.5"></i>
         </button>
       </div>
@@ -1367,11 +1367,11 @@
     </div>
 
     <!-- ==================== MOBILE FULL-SCREEN SPOTIFY-STYLE PLAYER & LIVE LYRICS MODAL ==================== -->
-    <div id="mobile-full-player" class="fixed inset-0 z-50 bg-[#101014] flex flex-col justify-between p-5 sm:p-6 hidden md:hidden overflow-hidden transition-transform duration-300">
+    <div id="mobile-full-player" class="fixed inset-0 z-50 bg-[#0b0b0f] flex flex-col justify-between p-5 sm:p-6 hidden md:hidden overflow-hidden transition-transform duration-300">
       <!-- Ambient Backdrop Blur & Cover-Matched Glow -->
       <div class="absolute inset-0 pointer-events-none overflow-hidden">
-        <img id="mfp-backdrop-img" src="static/syncink-main.jpg" alt="" class="w-full h-full object-cover opacity-25 blur-3xl scale-125 transition-all duration-700">
-        <div id="mfp-theme-wash" class="absolute inset-0 transition-all duration-700" style="background: radial-gradient(circle at 50% 24%, rgba(var(--theme-primary-rgb), 0.34) 0%, rgba(16, 16, 20, 0.82) 56%, #0c0b10 100%);"></div>
+        <img id="mfp-backdrop-img" src="static/syncink-main.jpg" alt="" class="w-full h-full object-cover opacity-20 blur-2xl scale-110 transition-opacity duration-500">
+        <div id="mfp-theme-wash" class="absolute inset-0"></div>
       </div>
 
       <!-- Header -->
@@ -1381,9 +1381,9 @@
         </button>
 
         <!-- Mode Switcher Pills: Artwork | Lyrics -->
-        <div class="inline-flex items-center p-1 rounded-full bg-white/[0.06] border border-brand-border/40 backdrop-blur-md">
-          <button id="mfp-tab-btn-artwork" type="button" onclick="switchMobilePlayerTab('artwork')" class="px-3.5 py-1 rounded-full text-[11px] font-bold bg-brand-primary text-white shadow-sm transition-all">Player</button>
-          <button id="mfp-tab-btn-lyrics" type="button" onclick="switchMobilePlayerTab('lyrics')" class="px-3.5 py-1 rounded-full text-[11px] font-bold text-[#B8B7C7] hover:text-white transition-all flex items-center gap-1.5">
+        <div class="inline-flex items-center p-1 rounded-full bg-white/[0.06] border border-white/15">
+          <button id="mfp-tab-btn-artwork" type="button" onclick="switchMobilePlayerTab('artwork')" class="mfp-tab-active px-3.5 py-1 rounded-full text-[11px] font-bold shadow-sm transition-colors">Player</button>
+          <button id="mfp-tab-btn-lyrics" type="button" onclick="switchMobilePlayerTab('lyrics')" class="px-3.5 py-1 rounded-full text-[11px] font-bold text-[#B8B7C7] hover:text-white transition-colors flex items-center gap-1.5">
             <span>Lyrics</span>
             <span id="mfp-sync-indicator" class="hidden w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
           </button>
@@ -1399,7 +1399,7 @@
       <!-- TAB 1: LARGE ARTWORK VIEW -->
       <div id="mfp-view-artwork" class="relative z-10 flex-1 flex flex-col justify-evenly py-3 min-h-0">
         <div class="my-auto py-3 flex flex-col items-center">
-          <div class="relative w-60 h-60 sm:w-72 sm:h-72 max-w-[74vw] max-h-[74vw] rounded-3xl overflow-hidden shadow-2xl border border-white/15" style="box-shadow: 0 24px 64px -12px rgba(var(--theme-primary-rgb), 0.48);">
+          <div class="relative w-60 h-60 sm:w-72 sm:h-72 max-w-[74vw] max-h-[74vw] rounded-3xl overflow-hidden shadow-2xl border border-white/15" style="box-shadow: 0 24px 64px -12px rgba(var(--cover-primary-rgb), 0.52);">
             <img id="mfp-track-img" src="static/syncink-main.jpg" alt="Cover" class="w-full h-full artwork-cover-img">
           </div>
         </div>
@@ -1417,10 +1417,10 @@
           </div>
 
           <!-- Compact Tap-to-Expand Live Lyric Preview Pill -->
-          <button id="mfp-lyric-preview" type="button" onclick="switchMobilePlayerTab('lyrics')" class="hidden w-full text-left px-3.5 py-2.5 rounded-2xl bg-white/[0.06] border border-brand-primary/35 hover:border-brand-secondary/60 backdrop-blur-md transition-all">
+          <button id="mfp-lyric-preview" type="button" onclick="switchMobilePlayerTab('lyrics')" class="hidden w-full text-left px-3.5 py-2.5 rounded-2xl bg-white/[0.06] border transition-colors">
             <div class="flex items-center justify-between gap-2 mb-0.5">
-              <span class="text-[10px] font-bold uppercase tracking-wider text-brand-secondary flex items-center gap-1.5">
-                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> Live Lyrics
+              <span class="text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5" style="color: var(--cover-secondary);">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span> Live Lyrics
               </span>
               <span class="text-[10px] text-[#9E9EAD]">Tap to expand ↗</span>
             </div>
@@ -1431,13 +1431,18 @@
 
       <!-- TAB 2: MOBILE FULLSCREEN LIVE GLOWING LYRICS STAGE -->
       <div id="mfp-view-lyrics" class="relative z-10 hidden flex-1 flex-col min-h-0 py-2">
-        <div class="flex items-center gap-3 px-3 py-2.5 rounded-2xl bg-white/[0.05] border border-brand-border/35 mb-2 shrink-0">
-          <img id="mfp-lyrics-mini-art" src="static/syncink-main.jpg" alt="" class="w-10 h-10 rounded-xl artwork-cover-img shrink-0 border border-brand-border/40">
+        <div class="flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-white/[0.05] border border-white/10 mb-2 shrink-0">
+          <img id="mfp-lyrics-mini-art" src="static/syncink-main.jpg" alt="" class="w-10 h-10 rounded-xl artwork-cover-img shrink-0 border border-white/15">
           <div class="min-w-0 flex-1">
             <h4 id="mfp-lyrics-mini-title" class="text-xs font-bold text-white truncate">Nothing is playing</h4>
             <p id="mfp-lyrics-mini-artist" class="text-[11px] text-[#9E9EAD] truncate">Artist</p>
           </div>
-          <span id="mfp-lyrics-sync-pill" class="px-2 py-0.5 rounded-md font-mono text-[10px] font-semibold bg-brand-primary/20 text-brand-secondary shrink-0">IDLE</span>
+          <div class="flex items-center gap-1 shrink-0">
+            <button type="button" onclick="nudgeLyricsOffset(-0.25)" class="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-mono text-white hover:bg-white/20" title="Lyrics earlier -0.25s">-0.25</button>
+            <button type="button" onclick="resetLyricsOffset()" id="mfp-lyrics-offset-badge" class="px-1.5 py-0.5 rounded bg-white/5 text-[10px] font-mono text-[#B8B7C7] hover:text-white tabular-nums" title="Reset sync offset">0.0s</button>
+            <button type="button" onclick="nudgeLyricsOffset(0.25)" class="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-mono text-white hover:bg-white/20" title="Lyrics later +0.25s">+0.25</button>
+            <span id="mfp-lyrics-sync-pill" class="px-2 py-0.5 rounded-md font-mono text-[10px] font-semibold border shrink-0 ml-0.5">IDLE</span>
+          </div>
         </div>
 
         <div class="relative flex-1 min-h-0">
@@ -1501,31 +1506,36 @@
     </div>
 
     <!-- ==================== REAL-TIME SYNCHRONIZED LYRICS DRAWER / THEATRE PANEL ==================== -->
-    <div id="lyrics-panel" class="fixed top-0 right-0 bottom-16 md:bottom-24 w-full sm:w-[440px] lg:w-[490px] bg-[#13121c]/98 backdrop-blur-2xl border-l border-brand-border/50 shadow-2xl z-[60] transform translate-x-full transition-all duration-300 flex flex-col overflow-hidden">
-      <!-- Dynamic Ambient Album Artwork Backdrop -->
+    <div id="lyrics-panel" class="fixed top-0 right-0 bottom-16 md:bottom-24 w-full sm:w-[440px] lg:w-[490px] bg-[#0c0c10] border-l shadow-2xl z-[60] transform translate-x-full flex flex-col overflow-hidden">
+      <!-- GPU-Composited Ambient Cover Backdrop -->
       <div class="absolute inset-0 pointer-events-none overflow-hidden">
-        <img id="lyrics-backdrop-art" src="static/syncink-main.jpg" alt="" class="w-full h-full object-cover opacity-25 blur-3xl scale-125 transition-all duration-700">
-        <div id="lyrics-theme-wash" class="absolute inset-0 transition-all duration-700" style="background: radial-gradient(circle at 25% 20%, rgba(var(--theme-primary-rgb), 0.28) 0%, rgba(18, 17, 26, 0.84) 55%, rgba(14, 13, 20, 0.96) 100%);"></div>
+        <img id="lyrics-backdrop-art" src="static/syncink-main.jpg" alt="" class="w-full h-full object-cover opacity-20 blur-2xl scale-110 transition-opacity duration-500">
+        <div id="lyrics-theme-wash" class="absolute inset-0"></div>
       </div>
 
       <!-- Panel Top Header -->
-      <div class="relative z-10 p-4 border-b border-brand-border/40 flex items-center justify-between gap-2 shrink-0">
+      <div class="relative z-10 p-4 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
         <div class="flex items-center gap-3 min-w-0 flex-1">
-          <img id="lyrics-panel-art" src="static/syncink-main.jpg" alt="Cover" class="w-10 h-10 rounded-xl artwork-cover-img border border-brand-border/40 shrink-0 shadow">
+          <img id="lyrics-panel-art" src="static/syncink-main.jpg" alt="Cover" class="w-10 h-10 rounded-xl artwork-cover-img border border-white/15 shrink-0 shadow">
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-2">
               <h3 id="lyrics-panel-title" class="font-bold text-sm text-white truncate">Real-Time Lyrics</h3>
-              <span id="lyrics-sync-badge" class="hidden px-1.5 py-0.5 rounded-md font-mono text-[9px] font-bold uppercase tracking-wider bg-brand-primary/25 text-brand-secondary border border-brand-primary/40 shrink-0">SYNCED</span>
+              <span id="lyrics-sync-badge" class="hidden px-1.5 py-0.5 rounded-md font-mono text-[9px] font-bold uppercase tracking-wider border shrink-0">SYNCED</span>
             </div>
-            <p id="lyrics-panel-artist" class="text-[11px] text-[#9E9EAD] truncate">Play any track or search lyrics below</p>
+            <p id="lyrics-panel-artist" class="text-[11px] text-[#B8B7C7] truncate">Play any track or search lyrics below</p>
           </div>
         </div>
 
         <div class="flex items-center gap-1 shrink-0">
+          <div class="hidden sm:inline-flex items-center rounded-xl bg-white/[0.06] border border-white/10 p-0.5 mr-1" title="Fine-tune lyric timing against audio">
+            <button type="button" onclick="nudgeLyricsOffset(-0.25)" class="px-1.5 py-1 rounded-lg text-[10px] font-mono text-[#D0CFD9] hover:text-white hover:bg-white/10 transition-colors">-0.25</button>
+            <button type="button" onclick="resetLyricsOffset()" id="lyrics-offset-badge" class="px-1.5 py-1 rounded-lg text-[10px] font-mono text-[#B8B7C7] hover:text-white tabular-nums transition-colors" title="Click to reset sync offset">0.0s</button>
+            <button type="button" onclick="nudgeLyricsOffset(0.25)" class="px-1.5 py-1 rounded-lg text-[10px] font-mono text-[#D0CFD9] hover:text-white hover:bg-white/10 transition-colors">+0.25</button>
+          </div>
           <button id="lyrics-search-toggle-btn" type="button" onclick="toggleLyricsSearchBar()" class="p-2 rounded-xl text-[#9E9EAD] hover:text-white hover:bg-white/[0.06] transition-colors" title="Search Lyrics Manually">
             <i data-lucide="search" class="w-4 h-4"></i>
           </button>
-          <button id="lyrics-autoscroll-btn" type="button" onclick="toggleLyricsAutoScroll()" class="p-2 rounded-xl text-brand-secondary bg-brand-primary/15 border border-brand-primary/35 hover:bg-brand-primary/25 transition-colors" title="Auto-Sync Scroll">
+          <button id="lyrics-autoscroll-btn" type="button" onclick="toggleLyricsAutoScroll()" class="is-active p-2 rounded-xl border transition-colors" title="Auto-Sync Scroll">
             <i data-lucide="lock" class="w-4 h-4" id="lyrics-autoscroll-icon"></i>
           </button>
           <button id="btn-lyrics-expand" type="button" onclick="toggleLyricsTheatreMode()" class="hidden md:flex p-2 rounded-xl text-[#9E9EAD] hover:text-white hover:bg-white/[0.06] transition-colors" title="Expand Theatre Mode">
@@ -1538,11 +1548,11 @@
       </div>
 
       <!-- Optional Manual Lyrics Lookup Row -->
-      <div id="lyrics-search-bar" class="relative z-10 hidden px-4 py-2.5 border-b border-brand-border/30 bg-[#171622]/90 shrink-0">
+      <div id="lyrics-search-bar" class="relative z-10 hidden px-4 py-2.5 border-b border-white/10 bg-[#121218]/95 shrink-0">
         <form onsubmit="event.preventDefault(); searchManualLyrics();" class="flex items-center gap-2">
-          <input id="lyrics-search-input" type="text" placeholder="Search song or 'Artist - Song'..." class="flex-1 bg-[#101014] border border-brand-border/50 focus:border-brand-secondary rounded-xl px-3 py-1.5 text-xs text-white outline-none placeholder-[#6B6A78]">
-          <button type="submit" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-brand-primary hover:bg-purple-600 text-white transition-all">Find</button>
-          <button type="button" onclick="resetLyricsToCurrentTrack()" class="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-brand-surface text-[#9E9EAD] hover:text-white border border-brand-border/40" title="Return to active playing song">Live</button>
+          <input id="lyrics-search-input" type="text" placeholder="Search song or 'Artist - Song'..." class="flex-1 bg-[#0c0c10] border border-white/15 focus:border-white/40 rounded-xl px-3 py-1.5 text-xs text-white outline-none placeholder-[#6B6A78]">
+          <button type="submit" class="theme-pill-btn px-3 py-1.5 rounded-xl text-xs font-bold text-white">Find</button>
+          <button type="button" onclick="resetLyricsToCurrentTrack()" class="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-white/10 text-[#E4E3F0] hover:text-white" title="Return to active playing song">Live</button>
         </form>
       </div>
 
@@ -1550,7 +1560,7 @@
       <div id="lyrics-theatre-body" class="relative z-10 flex-1 flex flex-col min-h-0 overflow-hidden">
         <!-- Left Artwork Hero Column (Visible only in Desktop Theatre Mode) -->
         <div id="lyrics-theatre-art-col" class="hidden flex-col justify-center items-center w-[340px] shrink-0 p-6">
-          <div class="w-64 h-64 rounded-3xl overflow-hidden border border-white/15 mb-5 transition-shadow duration-700" style="box-shadow: 0 24px 64px -8px rgba(var(--theme-primary-rgb), 0.45);">
+          <div class="w-64 h-64 rounded-3xl overflow-hidden border border-white/15 mb-5" style="box-shadow: 0 24px 64px -8px rgba(var(--cover-primary-rgb), 0.50);">
             <img id="lyrics-theatre-cover" src="static/syncink-main.jpg" alt="Album Cover" class="w-full h-full artwork-cover-img">
           </div>
           <h4 id="lyrics-theatre-title" class="text-xl font-extrabold text-white text-center leading-tight line-clamp-2">Nothing is playing</h4>
@@ -1888,6 +1898,6 @@
   <div id="toast-container"></div>
 
   <!-- Main Client Application Logic -->
-  <script src="static/app.js?v=3.6.0"></script>
+  <script src="static/app.js?v=3.7.0"></script>
 </body>
 </html>

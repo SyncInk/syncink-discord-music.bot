@@ -59,6 +59,33 @@ class DashboardWebSocketManager:
                     pos = queue.get_playback_time_exact(is_playing=is_playing, is_paused=is_paused)
                     active_src = getattr(queue, "active_audio_source", None)
                     audio_started = bool(getattr(active_src, "audio_started", True))
+                    dur_val = float(queue.current_track.duration or 0)
+                    if queue.autoplay and not queue.tracks and not getattr(queue, "prefetched_autoplay_track", None):
+                        if dur_val > 15 and (dur_val - pos) <= 18.0:
+                            try:
+                                from services.autoplay_service import AutoPlayService
+                                AutoPlayService.get_instance().trigger_prefetch(queue, service, bot=bot)
+                            except Exception:
+                                pass
+                    pref = getattr(queue, "prefetched_autoplay_track", None)
+                    pref_summary = None
+                    if pref:
+                        pref_meta = getattr(queue, "prefetched_autoplay_meta", None) or {}
+                        pref_req = getattr(pref, "requested_by", None)
+                        pref_req_name = (
+                            pref_meta.get("requested_for")
+                            or getattr(pref_req, "display_name", None)
+                            or getattr(pref_req, "name", None)
+                            or "Smart AutoPlay"
+                        )
+                        pref_summary = {
+                            "title": pref.clean_title or pref.title,
+                            "author": pref.author,
+                            "thumbnail": pref.thumbnail,
+                            "is_autoplay": True,
+                            "requested_by_name": pref_req_name,
+                            "reason": pref_meta.get("reason") or "Audia AI Smart AutoPlay",
+                        }
                     payload = json.dumps({
                         "event": "playback_tick",
                         "guild_id": str(gid),
@@ -70,6 +97,7 @@ class DashboardWebSocketManager:
                             "audio_started": audio_started,
                             "playback_token": getattr(queue, "playback_token", 0),
                             "repeat_mode": queue.repeat_mode,
+                            "prefetched_track": pref_summary,
                             "server_time": now,
                         },
                     })
@@ -148,7 +176,11 @@ class DashboardWebSocketManager:
                                     pass
 
                         elif msg_type == "ping":
-                            await ws.send_json({"event": "pong", "time": time.time()})
+                            await ws.send_json({
+                                "event": "pong",
+                                "time": time.time(),
+                                "client_perf": data.get("client_perf"),
+                            })
 
                     except json.JSONDecodeError:
                         pass
@@ -290,6 +322,8 @@ class DashboardWebSocketManager:
 
         current_data = None
         if current:
+            c_req = getattr(current, "requested_by", None)
+            c_req_name = getattr(c_req, "display_name", None) or getattr(c_req, "name", None) or (str(c_req) if c_req else None)
             current_data = {
                 "title": current.clean_title,
                 "author": current.author or "Unknown Artist",
@@ -300,7 +334,9 @@ class DashboardWebSocketManager:
                 "platform": current.platform,
                 "is_radio": current.is_radio,
                 "is_live": current.is_live,
-                "requested_by": str(current.requested_by) if current.requested_by else None,
+                "is_autoplay": bool(getattr(current, "is_autoplay", False)),
+                "requested_by": str(c_req) if c_req else None,
+                "requested_by_name": c_req_name,
             }
 
         if is_playing or is_paused:
@@ -310,6 +346,8 @@ class DashboardWebSocketManager:
 
         upcoming = []
         for t in queue.tracks[:25]:
+            t_req = getattr(t, "requested_by", None)
+            t_req_name = getattr(t_req, "display_name", None) or getattr(t_req, "name", None) or (str(t_req) if t_req else None)
             upcoming.append({
                 "title": t.clean_title,
                 "author": t.author,
@@ -318,7 +356,9 @@ class DashboardWebSocketManager:
                 "duration": t.duration,
                 "formatted_duration": t.formatted_duration,
                 "platform": t.platform,
-                "is_radio": t.is_radio
+                "is_radio": t.is_radio,
+                "is_autoplay": bool(getattr(t, "is_autoplay", False)),
+                "requested_by_name": t_req_name,
             })
 
         radio_name = None
@@ -343,10 +383,21 @@ class DashboardWebSocketManager:
         prefetched = getattr(queue, "prefetched_autoplay_track", None)
         prefetched_data = None
         if prefetched:
+            pref_meta = getattr(queue, "prefetched_autoplay_meta", None) or {}
+            p_req = getattr(prefetched, "requested_by", None)
+            p_req_name = (
+                pref_meta.get("requested_for")
+                or getattr(p_req, "display_name", None)
+                or getattr(p_req, "name", None)
+                or "Smart AutoPlay"
+            )
             prefetched_data = {
-                "title": prefetched.clean_title,
+                "title": prefetched.clean_title or prefetched.title,
                 "author": prefetched.author,
-                "thumbnail": prefetched.thumbnail
+                "thumbnail": prefetched.thumbnail,
+                "is_autoplay": True,
+                "requested_by_name": p_req_name,
+                "reason": pref_meta.get("reason") or "Audia AI Smart AutoPlay",
             }
 
         latency_ms = None
@@ -425,10 +476,11 @@ class DashboardWebSocketManager:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
-def notify_guild_playback_changed(guild_id: int, bot: Any):
+def notify_guild_playback_changed(guild_id: int, bot: Any = None):
     """Safe, non-blocking dispatcher to push live updates to the web dashboard."""
     try:
         mgr = DashboardWebSocketManager.get_instance()
+        bot = bot or mgr._last_bot
         loop = None
         if bot and hasattr(bot, "loop") and bot.loop and bot.loop.is_running():
             loop = bot.loop

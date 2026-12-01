@@ -146,8 +146,15 @@ class TestFixesVerification(unittest.TestCase):
         self.assertIsInstance(footer, discord.ui.TextDisplay)
         self.assertIn(f"{Emojis.MEMBER} Track requested by <@77777>", footer.content)
 
-        # Now test with AutoPlay active
+        # Even when guild queue AutoPlay is toggled ON, a manually played track keeps normal player card
         queue.autoplay = True
+        view_manual_ap_on = MusicPlayerLayoutView(music_cog=None, queue=queue)
+        items_manual = view_manual_ap_on.children[0].children
+        self.assertEqual(len(items_manual), 4)
+        self.assertIn(f"{Emojis.MEMBER} Track requested by <@77777>", items_manual[3].content)
+
+        # Now test when the active track itself was selected by AutoPlay
+        track.is_autoplay = True
         view_ap = MusicPlayerLayoutView(music_cog=None, queue=queue)
         items_ap = view_ap.children[0].children
         self.assertEqual(len(items_ap), 5)  # Sec, Row 1, Row 2 (Like/Dislike), Sep, Footer

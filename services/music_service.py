@@ -184,6 +184,7 @@ class Track:
     is_live: bool = False
     is_radio: bool = False
     radio_station_id: Optional[str] = None
+    is_autoplay: bool = False
     _stream_resolved_at: float = 0.0
 
     @property
@@ -479,18 +480,18 @@ class MusicService:
 
         score = 0.0
         if channel_low.endswith(" - topic") or channel_low == "topic":
-            score += 70.0
+            score += 75.0
         if any(lbl in channel_low for lbl in (
             "vevo", "sony music", "t-series", "zee music", "yrf", "tips",
             "universal music", "warner music", "atlantic records", "saregama", "official"
         )):
             score += 30.0
         if "official audio" in title_low:
-            score += 26.0
-        elif "audio" in title_low:
+            score += 30.0
+        elif "audio" in title_low and "lyrical" not in title_low:
             score += 14.0
-        if "lyric" in title_low:
-            score += 10.0
+        if ("audio lyrical" in title_low or "lyric video" in title_low) and "lyrical" not in q_low and "lyric" not in q_low:
+            score -= 6.0
         if ("official video" in title_low or "music video" in title_low or "4k video" in title_low) and "audio" not in title_low:
             score -= 8.0
         for soft_bad in ("cover", "remix", "unplugged", "lofi flip", "live performance"):

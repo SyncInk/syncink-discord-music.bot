@@ -1717,6 +1717,7 @@ class AutoPlayService:
                 prefetched.clean_title, prefetched.author, guild_queue, prefetched_meta or {}
             )
             if valid:
+                prefetched.is_autoplay = True
                 log.info(f"[Audia AI] Using gapless prefetched track: {prefetched.clean_title}")
                 return prefetched, prefetched_meta
 
@@ -1799,14 +1800,17 @@ class AutoPlayService:
                     # Final duplicate check on actual extracted track title
                     ok, _ = self.is_candidate_valid(chosen_track.clean_title, chosen_track.author, guild_queue, ctx)
                     if ok:
+                        chosen_track.is_autoplay = True
+                        req_name = getattr(requester, "display_name", None) or getattr(requester, "name", None) or "Listener"
                         meta = {
                             "title": chosen_track.clean_title,
                             "artist": chosen_track.author,
                             "genre": cand.get("genre", ctx.get("seed_genre", "Pop")),
                             "language": cand.get("language", ctx.get("seed_language", "English")),
                             "mood": cand.get("mood", ctx.get("seed_mood", "Chill")),
-                            "reason": cand.get("reason", f"Selected by Audia AI to match your musical taste."),
+                            "reason": cand.get("reason", "Selected by Audia AI to match your musical taste."),
                             "mode": ctx.get("mode", "Personal"),
+                            "requested_for": req_name,
                         }
                         return chosen_track, meta
             except Exception as extract_err:
@@ -1816,7 +1820,7 @@ class AutoPlayService:
         log.warning("[Audia AI] All recommendation candidates failed verification.")
         return None, None
 
-    def trigger_prefetch(self, guild_queue: Any, music_service: Any):
+    def trigger_prefetch(self, guild_queue: Any, music_service: Any, bot: Any = None):
         """Spawns an async task to prefetch the next recommendation before the current track finishes."""
         if not getattr(guild_queue, "autoplay", False):
             return
@@ -1829,7 +1833,7 @@ class AutoPlayService:
 
         async def _do_prefetch():
             try:
-                await asyncio.sleep(4)
+                await asyncio.sleep(1.5)
                 if not getattr(guild_queue, "autoplay", False):
                     return
                 curr = getattr(guild_queue, "current_track", None)
@@ -1842,9 +1846,29 @@ class AutoPlayService:
 
                 track, meta = await self.resolve_next_track(guild_queue, req, music_service)
                 if track:
+                    try:
+                        from services.artwork_service import ArtworkService, is_fallback_artwork, is_unofficial_video_artwork
+                        if is_fallback_artwork(track.thumbnail) or is_unofficial_video_artwork(track.thumbnail):
+                            official = await ArtworkService.resolve_official_artwork(
+                                track.clean_title or track.title,
+                                track.author or "",
+                                track.url or "",
+                                existing_thumb=None,
+                                platform=track.platform or "youtube",
+                            )
+                            if official and not is_fallback_artwork(official) and not is_unofficial_video_artwork(official):
+                                track.thumbnail = official
+                    except Exception:
+                        pass
+                    track.is_autoplay = True
                     guild_queue.prefetched_autoplay_track = track
                     guild_queue.prefetched_autoplay_meta = meta
                     log.info(f"[Audia AI Prefetch] Pre-buffered: {track.clean_title} ({track.author})")
+                    try:
+                        from services.web.websocket import notify_guild_playback_changed
+                        notify_guild_playback_changed(guild_queue.guild_id, bot)
+                    except Exception:
+                        pass
             except Exception as e:
                 log.debug(f"[Audia AI Prefetch Error] {e}")
 

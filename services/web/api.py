@@ -666,6 +666,7 @@ class DashboardAPI:
                     )
                 track = tracks[0]
                 track.requested_by = requester
+                track.is_autoplay = False
                 if not queue.current_track:
                     music_cog = bot.get_cog("Music") if bot else None
                     if not music_cog:
@@ -3173,3 +3174,18 @@ class DashboardAPI:
         cover_url = (request.query.get("url") or "").strip()
         theme = await ArtworkService.extract_cover_theme(cover_url)
         return aiohttp.web.json_response(theme)
+
+    @classmethod
+    async def handle_get_artwork_proxy(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
+        """SSRF-safe image proxy so browser canvas palette extraction works on any cover CDN."""
+        from services.artwork_service import ArtworkService
+        cover_url = (request.query.get("url") or "").strip()
+        fetched = await ArtworkService.fetch_safe_image_bytes(cover_url)
+        if not fetched:
+            return aiohttp.web.Response(status=404, text="Cover unavailable")
+        raw_bytes, content_type = fetched
+        return aiohttp.web.Response(
+            body=raw_bytes,
+            content_type=content_type,
+            headers={"Cache-Control": "public, max-age=3600"},
+        )

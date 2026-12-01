@@ -854,6 +854,163 @@ class TestLiveWebServer(AioHTTPTestCase):
             ArtworkService._cache.clear()
             ArtworkService._theme_cache.clear()
 
+    async def test_scoped_cover_theme_hindi_lyrics_sync_120fps_and_upnext(self):
+        """Verifies scoped cover themes, Hindi LRC duration/offset sync, /api/artwork/proxy, 120fps lyrics, Up Next rounding, and polished docs."""
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from services.artwork_service import ArtworkService
+        from services.lyrics_service import LyricsService, parse_lrc
+        from services.music_service import MusicService, Track
+        from services.web.websocket import DashboardWebSocketManager
+
+        # 1. Scoped cover theme in CSS + canvas fallback & /api/artwork/proxy SSRF safety
+        css_text = await (await self.client.request("GET", "/static/style.css")).text()
+        self.assertIn("--cover-primary-rgb", css_text)
+        self.assertIn("--theme-primary: #8055D9", css_text)
+        self.assertIn("#lyrics-theme-wash", css_text)
+        self.assertIn("#sidebar .nav-item.active-nav", css_text)
+        self.assertIn("scaleX(var(--lyric-progress", css_text)
+        self.assertNotIn("lyricSoundGlow", css_text)
+
+        r_proxy_block = await self.client.request("GET", "/api/artwork/proxy?url=http://127.0.0.1/bad.png")
+        self.assertEqual(r_proxy_block.status, 404)
+        with patch.object(ArtworkService, "fetch_safe_image_bytes", new=AsyncMock(return_value=(b"PNGDATA", "image/png"))):
+            r_proxy_ok = await self.client.request(
+                "GET",
+                "/dashboard/radio/api/artwork/proxy?url=https://is1-ssl.mzstatic.com/image/thumb/Music/600x600bb.jpg",
+            )
+            self.assertEqual(r_proxy_ok.status, 200)
+            self.assertEqual(await r_proxy_ok.read(), b"PNGDATA")
+
+        # 2. LRC [offset:] shift & LRCLIB unsynced-exact continuation into duration-matched synced Hindi song
+        plus_shift = parse_lrc("[offset:1500]\n[00:10.00] Tum Mile")
+        self.assertEqual(plus_shift[0]["time"], 8.5)
+        minus_shift = parse_lrc("[offset:-2000]\n[00:10.00] Tum Mile")
+        self.assertEqual(minus_shift[0]["time"], 12.0)
+
+        class _MockResp:
+            def __init__(self, status, payload):
+                self.status = status
+                self._payload = payload
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def json(self, **kwargs):
+                return self._payload
+
+        class _MockLyricsSession:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            def get(self, url, **kwargs):
+                if "lrclib.net/api/get" in url:
+                    return _MockResp(200, {
+                        "id": 18739217,
+                        "trackName": "Tum Mile",
+                        "artistName": "Pritam",
+                        "duration": 344.0,
+                        "syncedLyrics": "",
+                        "plainLyrics": "Come Around...",
+                    })
+                if "lrclib.net/api/search" in url:
+                    return _MockResp(200, [
+                        {
+                            "id": 38695512,
+                            "trackName": "Tum Mile (Lofi Flip)",
+                            "artistName": "KSW, Neeraj Shridhar, Pritam",
+                            "duration": 242.0,
+                            "syncedLyrics": "[00:00.06] Wrong Fast Edit",
+                        },
+                        {
+                            "id": 28266826,
+                            "trackName": "Tum Mile",
+                            "artistName": "Pritam, Neeraj Shridhar",
+                            "albumName": "Tum Mile",
+                            "duration": 343.0,
+                            "syncedLyrics": "[00:23.85] Come Around\n[00:39.40] Khwabon bina nigahein",
+                        },
+                    ])
+                return _MockResp(404, {})
+
+        LyricsService.get_instance()._cache.clear()
+        with patch("aiohttp.ClientSession", _MockLyricsSession):
+            res_lyr = await LyricsService.get_instance().get_lyrics(
+                "Tum Mile - Audio Lyrical | Emraan Hashmi | Neeraj Shridhar | Pritam",
+                "Pritam",
+                344,
+            )
+            self.assertTrue(res_lyr["found"])
+            self.assertTrue(res_lyr["synced"])
+            self.assertEqual(res_lyr["duration"], 343)
+            self.assertEqual(res_lyr["lines"][0]["text"], "Come Around")
+        LyricsService.get_instance()._cache.clear()
+
+        # 3. WS ping client_perf RTT echo + serialize_guild_playback is_autoplay & requested_by_name
+        ws = await self.client.ws_connect("/ws")
+        try:
+            welcome = json.loads(await ws.receive_str())
+            self.assertEqual(welcome.get("event"), "connected")
+            await ws.send_json({"type": "ping", "client_perf": 1234.5})
+            pong = json.loads(await ws.receive_str())
+            self.assertEqual(pong.get("event"), "pong")
+            self.assertEqual(pong.get("client_perf"), 1234.5)
+        finally:
+            await ws.close()
+
+        svc = MusicService.get_instance()
+        q = svc.get_queue(777333111)
+        try:
+            q.current_track = Track(
+                title="Kesariya",
+                clean_title="Kesariya",
+                author="Arijit Singh",
+                duration=268,
+                url="https://youtube.com/watch?v=k1",
+                stream_url="https://example.com/s1",
+                thumbnail="https://is1-ssl.mzstatic.com/image/thumb/1/600x600bb.jpg",
+                platform="youtube",
+                requested_by=SimpleNamespace(id=55, display_name="Aarav"),
+                is_autoplay=False,
+            )
+            q.tracks = [
+                Track(
+                    title="Tum Mile",
+                    clean_title="Tum Mile",
+                    author="Neeraj Shridhar",
+                    duration=343,
+                    url="https://youtube.com/watch?v=k2",
+                    stream_url="https://example.com/s2",
+                    thumbnail="https://is1-ssl.mzstatic.com/image/thumb/2/600x600bb.jpg",
+                    platform="youtube",
+                    requested_by=SimpleNamespace(id=56, display_name="Priya"),
+                    is_autoplay=False,
+                )
+            ]
+            snap = DashboardWebSocketManager.get_instance().serialize_guild_playback(777333111, None)
+            self.assertFalse(snap["current_track"]["is_autoplay"])
+            self.assertEqual(snap["current_track"]["requested_by_name"], "Aarav")
+            self.assertEqual(snap["queue"][0]["requested_by_name"], "Priya")
+        finally:
+            svc.queues.pop(777333111, None)
+
+        # 4. Frontend Up Next rounding/source, 120fps rAF lyrics, canvas fallback, and 5 static pages polish
+        js_text = await (await self.client.request("GET", "/static/app.js")).text()
+        self.assertIn("Math.ceil(remaining)", js_text)
+        self.assertIn("upcoming-track-source", js_text)
+        self.assertIn("_lyricsRafStep", js_text)
+        self.assertIn("_extractCanvasPalette", js_text)
+        self.assertNotIn("Smart AutoPlay Track", js_text)
+
+        for page_path in ("/status", "/guide", "/faq", "/privacy", "/terms"):
+            p_html = await (await self.client.request("GET", page_path)).text()
+            self.assertIn("max-width: 1120px", p_html)
+            self.assertIn("flex-basis: 100%", p_html)
+
 
 if __name__ == "__main__":
     unittest.main()

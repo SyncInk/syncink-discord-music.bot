@@ -44,35 +44,36 @@
       border-bottom: 1px solid var(--border-subtle);
     }
     .header-inner {
-      max-width: 960px;
+      max-width: 1120px;
       margin: 0 auto;
-      padding: 0 20px;
-      height: 64px;
+      padding: 12px 24px;
+      min-height: 68px;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: 12px 18px;
     }
     .brand {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 11px;
       text-decoration: none;
       color: var(--text-primary);
       white-space: nowrap;
     }
     .brand img {
-      width: 32px;
-      height: 32px;
-      border-radius: 8px;
+      width: 34px;
+      height: 34px;
+      border-radius: 999px;
       object-fit: cover;
-      border: 1px solid var(--border-subtle);
+      border: 1px solid rgba(185, 162, 242, 0.35);
     }
-    .brand-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+    .brand-title { font-size: 15.5px; font-weight: 700; letter-spacing: -0.015em; }
     nav {
       display: flex;
       align-items: center;
-      gap: 18px;
+      gap: 6px;
       overflow-x: auto;
       scrollbar-width: none;
     }
@@ -82,11 +83,19 @@
       text-decoration: none;
       font-size: 13px;
       font-weight: 500;
+      padding: 6px 12px;
+      border-radius: 10px;
+      border: 1px solid transparent;
       white-space: nowrap;
-      transition: color 0.16s ease;
+      transition: color 0.16s ease, background-color 0.16s ease, border-color 0.16s ease;
     }
-    nav a:hover { color: var(--text-primary); }
-    nav a.active { color: var(--accent-soft); font-weight: 600; }
+    nav a:hover { color: var(--text-primary); background: rgba(255, 255, 255, 0.05); }
+    nav a.active {
+      color: #ffffff;
+      background: rgba(128, 85, 217, 0.20);
+      border-color: rgba(185, 162, 242, 0.38);
+      font-weight: 600;
+    }
     .btn-support {
       display: inline-flex;
       align-items: center;
@@ -94,9 +103,9 @@
       background: #5865F2;
       border: 1px solid rgba(255, 255, 255, 0.14);
       color: #ffffff;
-      padding: 7px 13px;
-      border-radius: 10px;
-      font-size: 12px;
+      padding: 8px 14px;
+      border-radius: 11px;
+      font-size: 12.5px;
       font-weight: 600;
       text-decoration: none;
       white-space: nowrap;
@@ -108,10 +117,10 @@
     .btn-support:active { transform: scale(0.98); }
     main {
       flex: 1;
-      max-width: 820px;
+      max-width: 920px;
       width: 100%;
       margin: 0 auto;
-      padding: 44px 20px 72px;
+      padding: 36px 24px 72px;
     }
     .doc-tag {
       display: inline-flex;
@@ -170,20 +179,47 @@
       color: var(--text-secondary);
     }
     .check { color: var(--emerald); flex-shrink: 0; margin-top: 2px; }
-    section { margin-bottom: 30px; }
+    .toc-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 26px;
+    }
+    .toc-link {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      padding: 6px 12px;
+      border-radius: 999px;
+      text-decoration: none;
+      transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+    }
+    .toc-link:hover { color: #ffffff; border-color: var(--border-hover); background: var(--bg-elevated); }
+    section {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 16px;
+      padding: 22px 24px;
+      margin-bottom: 16px;
+      scroll-margin-top: 84px;
+    }
     section h2 {
-      font-size: 18px;
+      font-size: 17px;
       font-weight: 600;
       letter-spacing: -0.01em;
       margin-bottom: 10px;
       color: var(--text-primary);
     }
     section p, section li {
-      font-size: 14px;
+      font-size: 14.5px;
+      line-height: 1.72;
       color: var(--text-secondary);
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
-    section ul { margin-left: 20px; margin-bottom: 14px; }
+    section p:last-child, section ul:last-child, section li:last-child { margin-bottom: 0; }
+    section ul { margin-left: 20px; margin-bottom: 10px; }
     strong { color: var(--text-primary); font-weight: 600; }
     a.inline-link { color: var(--accent-soft); text-decoration: none; border-bottom: 1px solid rgba(185, 162, 242, 0.3); }
     a.inline-link:hover { color: #fff; border-bottom-color: var(--accent-soft); }
@@ -216,10 +252,18 @@
       transition: color 0.15s ease;
     }
     .footer-links a:hover { color: var(--accent-soft); }
+    @media (max-width: 900px) {
+      nav {
+        order: 3;
+        flex-basis: 100%;
+        padding-top: 10px;
+        border-top: 1px solid rgba(128, 85, 217, 0.14);
+      }
+    }
     @media (max-width: 640px) {
-      .header-inner { padding: 0 14px; }
-      .btn-support span { display: none; }
-      main { padding: 28px 16px 56px; }
+      .header-inner { padding: 10px 14px; }
+      main { padding: 26px 14px 56px; }
+      section { padding: 18px 18px; }
     }
   </style>
 </head>
@@ -275,12 +319,21 @@
       </ul>
     </div>
 
-    <section>
+    <div class="toc-bar" aria-label="Section shortcuts">
+      <a class="toc-link" href="#privacy-scope">1. Scope</a>
+      <a class="toc-link" href="#privacy-data">2. Data Processed</a>
+      <a class="toc-link" href="#privacy-voice">3. Voice Audio</a>
+      <a class="toc-link" href="#privacy-thirdparty">4. Third Parties</a>
+      <a class="toc-link" href="#privacy-controls">5. Your Controls</a>
+      <a class="toc-link" href="#privacy-contact">6. Contact</a>
+    </div>
+
+    <section id="privacy-scope">
       <h2>1. Scope & Service Identity</h2>
       <p>SyncInk Radio ("we", "us") operates the <strong>SyncInk Radio Discord Bot</strong> (Application ID: <code>1500567606648897819</code>), the <strong>Audia AI Recommendation Engine</strong>, and the <strong>SyncInk Radio Web Dashboard</strong> (<a href="https://syncink.site" class="inline-link">syncink.site</a>). This policy explains what data is processed and how you control it.</p>
     </section>
 
-    <section>
+    <section id="privacy-data">
       <h2>2. Information We Process</h2>
       <ul>
         <li><strong>Discord Identifiers:</strong> Discord User ID, username, display avatar hash, Guild (Server) ID, and target voice/text channel IDs when invoking commands or signing in via Discord OAuth2.</li>
@@ -290,12 +343,12 @@
       </ul>
     </section>
 
-    <section>
+    <section id="privacy-voice">
       <h2>3. Voice Channel Audio Policy</h2>
       <p><strong>SyncInk Radio does not record or process incoming user voice audio.</strong> The voice connection transmits encoded Opus frames exclusively outbound into your connected voice channel.</p>
     </section>
 
-    <section>
+    <section id="privacy-thirdparty">
       <h2>4. Third-Party Services</h2>
       <ul>
         <li><strong>Discord Inc.:</strong> Subject to the <a href="https://discord.com/privacy" target="_blank" rel="noopener" class="inline-link">Discord Privacy Policy</a>.</li>
@@ -305,7 +358,7 @@
       </ul>
     </section>
 
-    <section>
+    <section id="privacy-controls">
       <h2>5. Your Controls & Data Erasure</h2>
       <ul>
         <li><strong>Private Listening Mode:</strong> Toggle on in the dashboard preferences to pause recording new entries to Listening History.</li>
@@ -315,7 +368,7 @@
       </ul>
     </section>
 
-    <section>
+    <section id="privacy-contact">
       <h2>6. Contact</h2>
       <p>Questions about privacy or data requests? Join our official community: <a href="https://discord.gg/PmxfJwmQuB" target="_blank" rel="noopener" class="inline-link">https://discord.gg/PmxfJwmQuB</a></p>
     </section>
