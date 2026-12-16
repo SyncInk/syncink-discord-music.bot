@@ -216,6 +216,7 @@ class MusicPlayerLayoutView(discord.ui.LayoutView):
         title_text = f"### {Emojis.PLAYING} Now Playing\n[{current.clean_title}]({current.url}) by **{current.author}** `[{current.formatted_duration}]`"
         text_disp = discord.ui.TextDisplay(title_text)
         thumb_url = current.thumbnail if (current.thumbnail and current.thumbnail.startswith("http")) else MAIN_LOGO_URL
+        self.rendered_thumb = thumb_url
         sec = discord.ui.Section(text_disp, accessory=discord.ui.Thumbnail(thumb_url))
 
         # 2. Controls Action Row (Clean, icon-only buttons matching Chip bot reference)
@@ -2581,48 +2582,53 @@ class Music(commands.Cog):
             taste_ms = (time.perf_counter() - t_taste) * 1000.0
 
             t_reply_start = time.perf_counter()
-            if queue.now_playing_message:
-                try:
-                    await queue.now_playing_message.delete()
-                except Exception:
-                    pass
-                queue.now_playing_message = None
-
-            view = MusicPlayerLayoutView(self, queue)
-
-            # If dedicated channel configured and interaction occurred elsewhere, route card to dedicated channel
-            if dedicated and interaction.channel_id != dedicated.id:
-                msg = await dedicated.send(view=view)
-                queue.now_playing_message = msg
-
-                confirm_desc = (
-                    f"### {Emojis.PLAYING} Now Playing\n"
-                    f"[{first_track.clean_title}]({first_track.url}) by **{first_track.author}**\n\n"
-                    f"{Emojis.S_ARROW} *Player controls active in {dedicated.mention}*"
-                )
-                conf_embed = make_success_embed(confirm_desc)
-                if progress_shown:
+            rendered_token = queue.playback_token
+            queue._card_send_in_flight = True
+            try:
+                if queue.now_playing_message:
                     try:
-                        await interaction.delete_original_response()
+                        await queue.now_playing_message.delete()
                     except Exception:
                         pass
-                if interaction.response.is_done():
-                    await interaction.followup.send(embed=conf_embed, ephemeral=True)
-                else:
-                    await interaction.response.send_message(embed=conf_embed, ephemeral=True)
-            else:
-                msg = None
-                if allow_in_place and interaction.response.is_done():
-                    try:
-                        msg = await interaction.edit_original_response(view=view)
-                    except Exception:
-                        msg = None
-                if msg is None:
+                    queue.now_playing_message = None
+
+                view = MusicPlayerLayoutView(self, queue)
+
+                # If dedicated channel configured and interaction occurred elsewhere, route card to dedicated channel
+                if dedicated and interaction.channel_id != dedicated.id:
+                    msg = await dedicated.send(view=view)
+                    await self._finalize_now_playing_message(queue, first_track, rendered_token, msg, view.rendered_thumb)
+
+                    confirm_desc = (
+                        f"### {Emojis.PLAYING} Now Playing\n"
+                        f"[{first_track.clean_title}]({first_track.url}) by **{first_track.author}**\n\n"
+                        f"{Emojis.S_ARROW} *Player controls active in {dedicated.mention}*"
+                    )
+                    conf_embed = make_success_embed(confirm_desc)
+                    if progress_shown:
+                        try:
+                            await interaction.delete_original_response()
+                        except Exception:
+                            pass
                     if interaction.response.is_done():
-                        msg = await interaction.followup.send(view=view)
+                        await interaction.followup.send(embed=conf_embed, ephemeral=True)
                     else:
-                        msg = await interaction.response.send_message(view=view)
-                queue.now_playing_message = msg
+                        await interaction.response.send_message(embed=conf_embed, ephemeral=True)
+                else:
+                    msg = None
+                    if allow_in_place and interaction.response.is_done():
+                        try:
+                            msg = await interaction.edit_original_response(view=view)
+                        except Exception:
+                            msg = None
+                    if msg is None:
+                        if interaction.response.is_done():
+                            msg = await interaction.followup.send(view=view)
+                        else:
+                            msg = await interaction.response.send_message(view=view)
+                    await self._finalize_now_playing_message(queue, first_track, rendered_token, msg, view.rendered_thumb)
+            finally:
+                queue._card_send_in_flight = False
 
             reply_ms = (time.perf_counter() - t_reply_start) * 1000.0
             if isinstance(timing, dict):
@@ -2740,6 +2746,84 @@ class Music(commands.Cog):
             except Exception:
                 pass
 
+    async def _resolve_and_update_artwork(
+        self,
+        queue: GuildMusicQueue,
+        track: Track,
+        playback_token: int,
+    ) -> Optional[str]:
+        """Resolves official square artwork without delaying playback and refreshes active Discord/Web cards safely."""
+        try:
+            if getattr(track, "is_radio", False) or getattr(track, "is_live", False) or getattr(track, "platform", "") == "radio":
+                return getattr(track, "thumbnail", None)
+            from services.artwork_service import ArtworkService, is_fallback_artwork, is_unofficial_video_artwork
+
+            cur_thumb = getattr(track, "thumbnail", None)
+            if cur_thumb and not is_fallback_artwork(cur_thumb) and not is_unofficial_video_artwork(cur_thumb):
+                return cur_thumb
+
+            official = await ArtworkService.resolve_official_artwork(
+                track.clean_title or track.title or "",
+                track.author or "",
+                track.url or "",
+                existing_thumb=None,
+                platform=track.platform or "youtube",
+            )
+            if not official or is_fallback_artwork(official) or is_unofficial_video_artwork(official):
+                return None
+
+            self.service.update_cached_track_artwork(track, official)
+
+            # Stale-track guard: never touch Discord card or dashboard if song changed/stopped
+            if queue.playback_token != playback_token or queue.current_track is not track:
+                return official
+
+            self.notify_dashboard(queue.guild_id)
+            msg = getattr(queue, "now_playing_message", None)
+            if msg is not None and not getattr(queue, "_card_send_in_flight", False):
+                try:
+                    await msg.edit(view=MusicPlayerLayoutView(self, queue))
+                    queue._card_rendered_thumb = official
+                    queue._card_rendered_token = playback_token
+                except Exception as edit_err:
+                    log.debug(f"[Artwork Card Edit] Could not refresh card: {edit_err}")
+            return official
+        except Exception as err:
+            log.debug(f"[Artwork Resolve Task] {err}")
+            return None
+
+    async def _finalize_now_playing_message(
+        self,
+        queue: GuildMusicQueue,
+        track: Optional[Track],
+        playback_token: int,
+        msg: Optional[discord.Message],
+        rendered_thumb: Optional[str],
+    ) -> None:
+        """Records the posted Now Playing card and edits it immediately if artwork arrived while sending."""
+        queue._card_send_in_flight = False
+        if track is None or queue.playback_token != playback_token or queue.current_track is not track:
+            return
+        queue.now_playing_message = msg
+        queue._card_rendered_token = playback_token
+        queue._card_rendered_thumb = rendered_thumb
+        if msg is None:
+            return
+
+        from services.artwork_service import is_fallback_artwork, is_unofficial_video_artwork
+        latest_thumb = getattr(track, "thumbnail", None)
+        if (
+            latest_thumb
+            and latest_thumb != rendered_thumb
+            and not is_fallback_artwork(latest_thumb)
+            and not is_unofficial_video_artwork(latest_thumb)
+        ):
+            try:
+                await msg.edit(view=MusicPlayerLayoutView(self, queue))
+                queue._card_rendered_thumb = latest_thumb
+            except Exception as edit_err:
+                log.debug(f"[Artwork Post-Send Edit] Could not refresh card: {edit_err}")
+
     async def play_track(
         self,
         queue: GuildMusicQueue,
@@ -2766,6 +2850,11 @@ class Music(commands.Cog):
         if not track.is_radio:
             queue.active_radio_station = None
             queue.active_radio_station_info = None
+
+        # Kick off deferred square artwork resolution immediately in parallel with stream extraction/FFmpeg startup
+        artwork_task: Optional[asyncio.Task] = None
+        if not track.is_radio and not track.is_live:
+            artwork_task = asyncio.create_task(self._resolve_and_update_artwork(queue, track, playback_token))
 
         def _on_first_buffered():
             if queue.playback_token != playback_token:
@@ -2918,7 +3007,7 @@ class Music(commands.Cog):
                             if human_members:
                                 user_id = human_members[0].id
 
-                        async def _record_history_log(gid, uid, title, author, url, dur, plat, thumb, trk_obj=None):
+                        async def _record_history_log(gid, uid, title, author, url, dur, plat, thumb, trk_obj=None, art_fut=None):
                             try:
                                 from database import db
                                 from services.artwork_service import ArtworkService, is_fallback_artwork, is_unofficial_video_artwork
@@ -2928,23 +3017,35 @@ class Music(commands.Cog):
                                     if pref and pref.get("private_listening"):
                                         return
 
-                                # Resolve official square cover poster when missing or generic/YouTube video thumbnail
-                                resolved_thumb = thumb if (thumb and not is_fallback_artwork(thumb) and not is_unofficial_video_artwork(thumb)) else ""
+                                # Reuse in-flight artwork resolution (or resolve official square poster once)
+                                cur_trk_thumb = getattr(trk_obj, "thumbnail", None) if trk_obj is not None else thumb
+                                resolved_thumb = (
+                                    cur_trk_thumb
+                                    if (cur_trk_thumb and not is_fallback_artwork(cur_trk_thumb) and not is_unofficial_video_artwork(cur_trk_thumb))
+                                    else ""
+                                )
+                                if not resolved_thumb and art_fut is not None:
+                                    try:
+                                        resolved_art = await art_fut
+                                        if resolved_art and not is_fallback_artwork(resolved_art) and not is_unofficial_video_artwork(resolved_art):
+                                            resolved_thumb = resolved_art
+                                    except Exception:
+                                        pass
                                 if not resolved_thumb and (plat or "").lower() != "radio":
                                     official = await ArtworkService.resolve_official_artwork(
                                         title, author, url, existing_thumb=None, platform=plat
                                     )
                                     if official and not is_fallback_artwork(official) and not is_unofficial_video_artwork(official):
                                         resolved_thumb = official
-                                        cur_trk_thumb = getattr(trk_obj, "thumbnail", None) if trk_obj is not None else None
                                         if trk_obj is not None and (is_fallback_artwork(cur_trk_thumb) or is_unofficial_video_artwork(cur_trk_thumb)):
-                                            trk_obj.thumbnail = official
-                                            self.notify_dashboard(gid)
-                                            if queue.playback_token == playback_token and queue.now_playing_message:
-                                                try:
-                                                    await queue.now_playing_message.edit(view=MusicPlayerLayoutView(self, queue))
-                                                except Exception:
-                                                    pass
+                                            self.service.update_cached_track_artwork(trk_obj, official)
+                                            if queue.playback_token == playback_token and queue.current_track is trk_obj:
+                                                self.notify_dashboard(gid)
+                                                if queue.now_playing_message and not getattr(queue, "_card_send_in_flight", False):
+                                                    try:
+                                                        await queue.now_playing_message.edit(view=MusicPlayerLayoutView(self, queue))
+                                                    except Exception:
+                                                        pass
 
                                 q = """
                                     INSERT INTO listening_history (guild_id, discord_user_id, track_title, track_author, track_url, duration, platform, thumbnail_url)
@@ -2965,6 +3066,7 @@ class Music(commands.Cog):
                             track.platform or "youtube",
                             track.thumbnail or "",
                             track,
+                            artwork_task,
                         ))
                     except Exception as log_err:
                         log.warning(f"[Listening History Task Init] {log_err}")
@@ -3057,17 +3159,23 @@ class Music(commands.Cog):
         if next_track:
             await self.play_track(queue, next_track)
             if queue.text_channel:
-                if queue.now_playing_message:
-                    try:
-                        await queue.now_playing_message.delete()
-                    except Exception:
-                        pass
-                    queue.now_playing_message = None
-                view = MusicPlayerLayoutView(self, queue)
+                rendered_token = queue.playback_token
+                queue._card_send_in_flight = True
                 try:
-                    queue.now_playing_message = await queue.text_channel.send(view=view)
-                except Exception as e:
-                    log.warning(f"Failed to send Now Playing view: {e}")
+                    if queue.now_playing_message:
+                        try:
+                            await queue.now_playing_message.delete()
+                        except Exception:
+                            pass
+                        queue.now_playing_message = None
+                    view = MusicPlayerLayoutView(self, queue)
+                    try:
+                        sent = await queue.text_channel.send(view=view)
+                        await self._finalize_now_playing_message(queue, next_track, rendered_token, sent, view.rendered_thumb)
+                    except Exception as e:
+                        log.warning(f"Failed to send Now Playing view: {e}")
+                finally:
+                    queue._card_send_in_flight = False
             return
 
         # Queue is empty - Handle Radio vs Normal Autoplay
@@ -3186,17 +3294,23 @@ class Music(commands.Cog):
                     played = await self.play_track(queue, rec_track)
                     if played:
                         if queue.text_channel:
-                            if queue.now_playing_message:
-                                try:
-                                    await queue.now_playing_message.delete()
-                                except Exception:
-                                    pass
-                                queue.now_playing_message = None
-                            view = MusicPlayerLayoutView(self, queue)
+                            rendered_token = queue.playback_token
+                            queue._card_send_in_flight = True
                             try:
-                                queue.now_playing_message = await queue.text_channel.send(view=view)
-                            except Exception as e:
-                                log.warning(f"Failed to send Now Playing view: {e}")
+                                if queue.now_playing_message:
+                                    try:
+                                        await queue.now_playing_message.delete()
+                                    except Exception:
+                                        pass
+                                    queue.now_playing_message = None
+                                view = MusicPlayerLayoutView(self, queue)
+                                try:
+                                    sent = await queue.text_channel.send(view=view)
+                                    await self._finalize_now_playing_message(queue, rec_track, rendered_token, sent, view.rendered_thumb)
+                                except Exception as e:
+                                    log.warning(f"Failed to send Now Playing view: {e}")
+                            finally:
+                                queue._card_send_in_flight = False
 
                         # Gapless prefetch: queue the next song in background so transitions are 0s delay
                         AutoPlayService.get_instance().trigger_prefetch(queue, self.service)
@@ -3744,28 +3858,33 @@ class Music(commands.Cog):
             queue.tracks.extend(tracks)
             await self.play_track(queue, first_track)
 
-            if queue.now_playing_message:
-                try:
-                    await queue.now_playing_message.delete()
-                except Exception:
-                    pass
-                queue.now_playing_message = None
+            rendered_token = queue.playback_token
+            queue._card_send_in_flight = True
+            try:
+                if queue.now_playing_message:
+                    try:
+                        await queue.now_playing_message.delete()
+                    except Exception:
+                        pass
+                    queue.now_playing_message = None
 
-            view = MusicPlayerLayoutView(self, queue)
+                view = MusicPlayerLayoutView(self, queue)
 
-            if dedicated and ctx.channel.id != dedicated.id:
-                msg = await dedicated.send(view=view)
-                queue.now_playing_message = msg
+                if dedicated and ctx.channel.id != dedicated.id:
+                    msg = await dedicated.send(view=view)
+                    await self._finalize_now_playing_message(queue, first_track, rendered_token, msg, view.rendered_thumb)
 
-                confirm_desc = (
-                    f"### {Emojis.PLAYING} Now Playing\n"
-                    f"[{first_track.clean_title}]({first_track.url}) by **{first_track.author}**\n\n"
-                    f"{Emojis.S_ARROW} *Player controls active in {dedicated.mention}*"
-                )
-                await ctx.send(embed=make_success_embed(confirm_desc))
-            else:
-                msg = await ctx.send(view=view)
-                queue.now_playing_message = msg
+                    confirm_desc = (
+                        f"### {Emojis.PLAYING} Now Playing\n"
+                        f"[{first_track.clean_title}]({first_track.url}) by **{first_track.author}**\n\n"
+                        f"{Emojis.S_ARROW} *Player controls active in {dedicated.mention}*"
+                    )
+                    await ctx.send(embed=make_success_embed(confirm_desc))
+                else:
+                    msg = await ctx.send(view=view)
+                    await self._finalize_now_playing_message(queue, first_track, rendered_token, msg, view.rendered_thumb)
+            finally:
+                queue._card_send_in_flight = False
         else:
             queue._play_timing = None
             total_added = len(tracks)

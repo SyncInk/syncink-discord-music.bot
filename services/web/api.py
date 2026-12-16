@@ -501,15 +501,27 @@ class DashboardAPI:
                 view = TrackEnqueuedLayoutView(track, position=enqueued_position)
                 await queue.text_channel.send(view=view)
             else:
-                if queue.now_playing_message:
-                    try:
-                        await queue.now_playing_message.delete()
-                    except Exception:
-                        pass
-                    queue.now_playing_message = None
+                rendered_token = queue.playback_token
+                rendered_track = track or queue.current_track
+                queue._card_send_in_flight = True
+                try:
+                    if queue.now_playing_message:
+                        try:
+                            await queue.now_playing_message.delete()
+                        except Exception:
+                            pass
+                        queue.now_playing_message = None
 
-                view = MusicPlayerLayoutView(music_cog, queue)
-                queue.now_playing_message = await queue.text_channel.send(view=view)
+                    view = MusicPlayerLayoutView(music_cog, queue)
+                    sent_msg = await queue.text_channel.send(view=view)
+                    if hasattr(music_cog, "_finalize_now_playing_message"):
+                        await music_cog._finalize_now_playing_message(
+                            queue, rendered_track, rendered_token, sent_msg, getattr(view, "rendered_thumb", None)
+                        )
+                    else:
+                        queue.now_playing_message = sent_msg
+                finally:
+                    queue._card_send_in_flight = False
         except Exception as e:
             log.warning(f"[Dashboard Discord Player Card Error] {e}")
 

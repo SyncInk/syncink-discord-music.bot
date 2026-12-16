@@ -144,7 +144,7 @@ def clean_track_metadata(raw_title: str, raw_uploader: str = '', entry: Optional
         r'(?i)\s*[\(\[\{][^\)\]\}]*?(official|video|audio|lyrics?|lyrical|visualizer|4k|hd|8k|hq|remastered|full song|teas(er)?|trailer|slowed|reverb|spider-man|soundtrack|ost)[^\)\]\}]*?[\)\]\}]',
         r'(?i)\b(official\s*(music\s*)?(video|audio|visualizer|lyric\s*video|track|full\s*video)?)\b',
         r'(?i)\b(lyric(al)?\s*(video)?)\b',
-        r'(?i)\b(full\s*song\s*video|full\s*video\s*song|full\s*song|full\s*video|video\s*song|song\s*video|audio\s*song)\b',
+        r'(?i)\b(full\s*audio\s*(?:song|track)?|full\s*song\s*video|full\s*video\s*song|full\s*song|full\s*video|video\s*song|song\s*video|audio\s*song)\b',
         r'(?i)\b(moonchild\s*era)\b',
         r'(?i)\b(new\s*(punjabi|hindi|bollywood|english)?\s*song\s*\d{4})\b',
         r'(?i)\b(latest\s*(punjabi|hindi|bollywood|english)?\s*song\s*\d{4})\b',
@@ -286,9 +286,8 @@ def clean_track_metadata(raw_title: str, raw_uploader: str = '', entry: Optional
         if not extracted_song:
             extracted_song = single
 
-    # Clean up trailing/leading punctuation
-    extracted_song = re.sub(r'[\-_\|:\.,]+$', '', extracted_song).strip()
-    extracted_song = re.sub(r'^[\-_\|:\.,]+', '', extracted_song).strip()
+    # Clean up trailing/leading punctuation and outer wrapper quotes (preserving internal apostrophes)
+    extracted_song = re.sub(r'^[\'"“”‘’\-_\|:\.,]+|[\'"“”‘’\-_\|:\.,]+$', '', extracted_song).strip()
     extracted_song = re.sub(r'\s+', ' ', extracted_song).strip()
 
     # If movie name is trailing in extracted_song (e.g. 'Tum Hi Ho Aashiqui 2'), strip it

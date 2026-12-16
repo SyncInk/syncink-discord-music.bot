@@ -656,6 +656,22 @@ class MusicService:
         track._stream_resolved_at = 0.0
         track._stream_expires_at = 0.0
 
+    def update_cached_track_artwork(self, track: Track, artwork_url: str) -> None:
+        """Updates cached stream and search templates with a resolved official square cover URL."""
+        if not artwork_url or not isinstance(artwork_url, str):
+            return
+        track.thumbnail = artwork_url
+        key = self._stream_cache_key(track)
+        if key in self._stream_cache:
+            self._stream_cache[key]["thumbnail"] = artwork_url
+        if track.url and track.url.strip() in self._stream_cache:
+            self._stream_cache[track.url.strip()]["thumbnail"] = artwork_url
+        # Heal cached search entries so repeat /play and queued items immediately show official artwork
+        for _, entries in list(self._search_cache.values()):
+            for tpl in entries:
+                if tpl.get("url") == track.url:
+                    tpl["thumbnail"] = artwork_url
+
     def _get_valid_cached_stream(self, track: Track) -> Optional[Dict[str, Any]]:
         now = time.time()
         key = self._stream_cache_key(track)
@@ -808,7 +824,7 @@ class MusicService:
                                 platform=trk.platform or "youtube",
                             )
                             if official and not is_fallback_artwork(official) and not is_unofficial_video_artwork(official):
-                                trk.thumbnail = official
+                                self.update_cached_track_artwork(trk, official)
                     except Exception:
                         pass
                 log.info(
@@ -1004,6 +1020,15 @@ class MusicService:
                         t_obj._stream_expires_at = valid_st["expires_at"]
                         t_obj.stream_user_agent = valid_st.get("user_agent")
                         t_obj.stream_codec = valid_st.get("acodec") or None
+                        if is_fallback_artwork(t_obj.thumbnail) or is_unofficial_video_artwork(t_obj.thumbnail):
+                            st_thumb = valid_st.get("thumbnail")
+                            if st_thumb and not is_fallback_artwork(st_thumb) and not is_unofficial_video_artwork(st_thumb):
+                                t_obj.thumbnail = st_thumb
+                    if (is_fallback_artwork(t_obj.thumbnail) or is_unofficial_video_artwork(t_obj.thumbnail)) and not t_obj.is_live and not t_obj.is_radio:
+                        hit_art, art_url = ArtworkService.get_cached(t_obj.clean_title or t_obj.title, t_obj.author or "")
+                        if hit_art and art_url and not is_fallback_artwork(art_url) and not is_unofficial_video_artwork(art_url):
+                            t_obj.thumbnail = art_url
+                            tpl["thumbnail"] = art_url
                     cached_tracks.append(t_obj)
 
                 if cached_tracks:
