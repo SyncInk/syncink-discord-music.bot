@@ -34,6 +34,24 @@ VERIFIED_BOT_EMOJI_IDS: Set[int] = {
     1568327771501895762,  # EDM
     1568327378504130600,  # Romanticsoulful
     1568357873224781835,  # refresh
+    1573698297728860231,  # s_arrow
+    1582883352556609636,  # filter_ctrl
+    1582891358841208923,  # filter_off
+    1582891361139560480,  # filter_mobile
+    1582891367376494743,  # filter_spatial8d
+    1582891369662386256,  # filter_concert_hall
+    1582891375828144158,  # filter_live_arena
+    1582891379493965855,  # filter_studio_master
+    1582891383558250699,  # filter_deep_bass
+    1582891385936289802,  # filter_crystal_vocals
+    1582891388180242563,  # filter_vocal_reduction
+    1582891390629584916,  # filter_lofi_lounge
+    1582891393179852880,  # filter_nightfall
+    1582891395738243134,  # filter_slowed_reverie
+    1582891400595509358,  # filter_vintage_vinyl
+    1582891403472805888,  # filter_cinematic
+    1582891406081392721,  # filter_underwater
+    1582891408665354381,  # filter_custom
 }
 
 # Map of normalized emoji names -> verified custom Discord emoji tags (<:name:id> or <a:name:id>)
@@ -80,6 +98,26 @@ VERIFIED_BOT_EMOJIS_BY_NAME: Dict[str, str] = {
     "edm": "<:EDM:1568327771501895762>",
     "romanticsoulful": "<:Romanticsoulful:1568327378504130600>",
     "refresh": "<:refresh:1568357873224781835>",
+    "s_arrow": "<:s_arrow:1573698297728860231>",
+    "sarrow": "<:s_arrow:1573698297728860231>",
+    "filter_ctrl": "<:filter_ctrl:1582883352556609636>",
+    "filterctrl": "<:filter_ctrl:1582883352556609636>",
+    "filter_off": "<:filter_off:1582891358841208923>",
+    "filter_mobile": "<:filter_mobile:1582891361139560480>",
+    "filter_spatial8d": "<:filter_spatial8d:1582891367376494743>",
+    "filter_concert_hall": "<:filter_concert_hall:1582891369662386256>",
+    "filter_live_arena": "<:filter_live_arena:1582891375828144158>",
+    "filter_studio_master": "<:filter_studio_master:1582891379493965855>",
+    "filter_deep_bass": "<:filter_deep_bass:1582891383558250699>",
+    "filter_crystal_vocals": "<:filter_crystal_vocals:1582891385936289802>",
+    "filter_vocal_reduction": "<:filter_vocal_reduction:1582891388180242563>",
+    "filter_lofi_lounge": "<:filter_lofi_lounge:1582891390629584916>",
+    "filter_nightfall": "<:filter_nightfall:1582891393179852880>",
+    "filter_slowed_reverie": "<:filter_slowed_reverie:1582891395738243134>",
+    "filter_vintage_vinyl": "<:filter_vintage_vinyl:1582891400595509358>",
+    "filter_cinematic": "<:filter_cinematic:1582891403472805888>",
+    "filter_underwater": "<:filter_underwater:1582891406081392721>",
+    "filter_custom": "<:filter_custom:1582891408665354381>",
 }
 
 # Universal, high-compatibility visual Unicode fallbacks
@@ -110,6 +148,24 @@ UNICODE_FALLBACKS: Dict[str, str] = {
     "bot": "🤖",
     "s_arrow": "▸",
     "sarrow": "▸",
+    "filter_ctrl": "🎛️",
+    "filterctrl": "🎛️",
+    "filter_off": "⏻",
+    "filter_mobile": "📱",
+    "filter_spatial8d": "🎧",
+    "filter_concert_hall": "🎵",
+    "filter_live_arena": "🎤",
+    "filter_studio_master": "🎚️",
+    "filter_deep_bass": "🔊",
+    "filter_crystal_vocals": "🎙️",
+    "filter_vocal_reduction": "🔇",
+    "filter_lofi_lounge": "📼",
+    "filter_nightfall": "🌙",
+    "filter_slowed_reverie": "🐌",
+    "filter_vintage_vinyl": "💿",
+    "filter_cinematic": "🎬",
+    "filter_underwater": "🌊",
+    "filter_custom": "🎛️",
     "arrow": "➜",
     "settings": "⚙️",
     "loading": "⏳",
@@ -218,7 +274,8 @@ class Emojis:
     SYNCBOT = "🤖"
     BOT = "🤖"
     CPU = "💻"
-    S_ARROW = "▸"
+    S_ARROW = "<:s_arrow:1573698297728860231>"
+    FILTER_CTRL = "<:filter_ctrl:1582883352556609636>"
     ARROW = "➜"
     TIME = "⏱️"
     LOOKING = "🔍"
@@ -241,6 +298,24 @@ class Emojis:
     SCALE = "<:scale:1568355166913167430>"
     REFRESH = "<:refresh:1568357873224781835>"
     VOLUME = "🔊"
+
+    # Audio Filter Studio Emojis
+    FILTER_OFF = "<:filter_off:1582891358841208923>"
+    FILTER_MOBILE = "<:filter_mobile:1582891361139560480>"
+    FILTER_SPATIAL8D = "<:filter_spatial8d:1582891367376494743>"
+    FILTER_CONCERT_HALL = "<:filter_concert_hall:1582891369662386256>"
+    FILTER_LIVE_ARENA = "<:filter_live_arena:1582891375828144158>"
+    FILTER_STUDIO_MASTER = "<:filter_studio_master:1582891379493965855>"
+    FILTER_DEEP_BASS = "<:filter_deep_bass:1582891383558250699>"
+    FILTER_CRYSTAL_VOCALS = "<:filter_crystal_vocals:1582891385936289802>"
+    FILTER_VOCAL_REDUCTION = "<:filter_vocal_reduction:1582891388180242563>"
+    FILTER_LOFI_LOUNGE = "<:filter_lofi_lounge:1582891390629584916>"
+    FILTER_NIGHTFALL = "<:filter_nightfall:1582891393179852880>"
+    FILTER_SLOWED_REVERIE = "<:filter_slowed_reverie:1582891395738243134>"
+    FILTER_VINTAGE_VINYL = "<:filter_vintage_vinyl:1582891400595509358>"
+    FILTER_CINEMATIC = "<:filter_cinematic:1582891403472805888>"
+    FILTER_UNDERWATER = "<:filter_underwater:1582891406081392721>"
+    FILTER_CUSTOM = "<:filter_custom:1582891408665354381>"
 
     # Platforms
     SPOTIFY = "🟢"
@@ -318,7 +393,8 @@ class EmojiPartials:
     SYNCBOT = discord.PartialEmoji(name="🤖")
     BOT = discord.PartialEmoji(name="🤖")
     CPU = discord.PartialEmoji(name="💻")
-    S_ARROW = discord.PartialEmoji(name="▸")
+    S_ARROW = discord.PartialEmoji(name="s_arrow", id=1573698297728860231, animated=False)
+    FILTER_CTRL = discord.PartialEmoji(name="filter_ctrl", id=1582883352556609636, animated=False)
     ARROW = discord.PartialEmoji(name="➜")
     TIME = discord.PartialEmoji(name="⏱️")
     LOOKING = discord.PartialEmoji(name="🔍")
@@ -340,6 +416,24 @@ class EmojiPartials:
     PLAYING = discord.PartialEmoji(name="playing", id=1559661648011075664, animated=True)
     SCALE = discord.PartialEmoji(name="scale", id=1568355166913167430, animated=False)
     REFRESH = discord.PartialEmoji(name="refresh", id=1568357873224781835, animated=False)
+
+    # Audio Filter Studio Emojis
+    FILTER_OFF = discord.PartialEmoji(name="filter_off", id=1582891358841208923, animated=False)
+    FILTER_MOBILE = discord.PartialEmoji(name="filter_mobile", id=1582891361139560480, animated=False)
+    FILTER_SPATIAL8D = discord.PartialEmoji(name="filter_spatial8d", id=1582891367376494743, animated=False)
+    FILTER_CONCERT_HALL = discord.PartialEmoji(name="filter_concert_hall", id=1582891369662386256, animated=False)
+    FILTER_LIVE_ARENA = discord.PartialEmoji(name="filter_live_arena", id=1582891375828144158, animated=False)
+    FILTER_STUDIO_MASTER = discord.PartialEmoji(name="filter_studio_master", id=1582891379493965855, animated=False)
+    FILTER_DEEP_BASS = discord.PartialEmoji(name="filter_deep_bass", id=1582891383558250699, animated=False)
+    FILTER_CRYSTAL_VOCALS = discord.PartialEmoji(name="filter_crystal_vocals", id=1582891385936289802, animated=False)
+    FILTER_VOCAL_REDUCTION = discord.PartialEmoji(name="filter_vocal_reduction", id=1582891388180242563, animated=False)
+    FILTER_LOFI_LOUNGE = discord.PartialEmoji(name="filter_lofi_lounge", id=1582891390629584916, animated=False)
+    FILTER_NIGHTFALL = discord.PartialEmoji(name="filter_nightfall", id=1582891393179852880, animated=False)
+    FILTER_SLOWED_REVERIE = discord.PartialEmoji(name="filter_slowed_reverie", id=1582891395738243134, animated=False)
+    FILTER_VINTAGE_VINYL = discord.PartialEmoji(name="filter_vintage_vinyl", id=1582891400595509358, animated=False)
+    FILTER_CINEMATIC = discord.PartialEmoji(name="filter_cinematic", id=1582891403472805888, animated=False)
+    FILTER_UNDERWATER = discord.PartialEmoji(name="filter_underwater", id=1582891406081392721, animated=False)
+    FILTER_CUSTOM = discord.PartialEmoji(name="filter_custom", id=1582891408665354381, animated=False)
 
     # Platforms
     SPOTIFY = discord.PartialEmoji(name="🟢")
@@ -399,7 +493,9 @@ OLD_TAG_MAP = {
     "<a:approved:1547035150964236379>": "<a:approved:1558019502019575918>",
     "<a:refused:1547035200926654624>": "<a:refused:1558019488408932423>",
     "<:SyncInkAI:1549154093421826058>": "<:SyncInkAI:1568405549572165703>",
-    "<:s_arrow:1558799699102793801>": "<:s_arrow:1568408148463718490>",
+    "<:s_arrow:1558799699102793801>": "<:s_arrow:1573698297728860231>",
+    "<:s_arrow:1568408148463718490>": "<:s_arrow:1573698297728860231>",
+    ":control_knobs:": "<:filter_ctrl:1582883352556609636>",
     "<a:syncwarning:1547034231438319616>": "<a:syncwarning:1520914584012328961>",
     "<a:syncalert:1547036006455189626>": "<a:syncwarning:1520914584012328961>",
     "<a:sync_alert:1513822294831534220>": "<a:syncwarning:1520914584012328961>",

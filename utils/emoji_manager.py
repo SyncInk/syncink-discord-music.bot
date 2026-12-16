@@ -322,6 +322,126 @@ class EmojiManager:
             "animated": False,
             "tag": "<:refresh:1568357873224781835>",
         },
+        "s_arrow": {
+            "id": 1573698297728860231,
+            "name": "s_arrow",
+            "animated": False,
+            "tag": "<:s_arrow:1573698297728860231>",
+        },
+        "sarrow": {
+            "id": 1573698297728860231,
+            "name": "s_arrow",
+            "animated": False,
+            "tag": "<:s_arrow:1573698297728860231>",
+        },
+        "filter_ctrl": {
+            "id": 1582883352556609636,
+            "name": "filter_ctrl",
+            "animated": False,
+            "tag": "<:filter_ctrl:1582883352556609636>",
+        },
+        "filterctrl": {
+            "id": 1582883352556609636,
+            "name": "filter_ctrl",
+            "animated": False,
+            "tag": "<:filter_ctrl:1582883352556609636>",
+        },
+        "filter_off": {
+            "id": 1582891358841208923,
+            "name": "filter_off",
+            "animated": False,
+            "tag": "<:filter_off:1582891358841208923>",
+        },
+        "filter_mobile": {
+            "id": 1582891361139560480,
+            "name": "filter_mobile",
+            "animated": False,
+            "tag": "<:filter_mobile:1582891361139560480>",
+        },
+        "filter_spatial8d": {
+            "id": 1582891367376494743,
+            "name": "filter_spatial8d",
+            "animated": False,
+            "tag": "<:filter_spatial8d:1582891367376494743>",
+        },
+        "filter_concert_hall": {
+            "id": 1582891369662386256,
+            "name": "filter_concert_hall",
+            "animated": False,
+            "tag": "<:filter_concert_hall:1582891369662386256>",
+        },
+        "filter_live_arena": {
+            "id": 1582891375828144158,
+            "name": "filter_live_arena",
+            "animated": False,
+            "tag": "<:filter_live_arena:1582891375828144158>",
+        },
+        "filter_studio_master": {
+            "id": 1582891379493965855,
+            "name": "filter_studio_master",
+            "animated": False,
+            "tag": "<:filter_studio_master:1582891379493965855>",
+        },
+        "filter_deep_bass": {
+            "id": 1582891383558250699,
+            "name": "filter_deep_bass",
+            "animated": False,
+            "tag": "<:filter_deep_bass:1582891383558250699>",
+        },
+        "filter_crystal_vocals": {
+            "id": 1582891385936289802,
+            "name": "filter_crystal_vocals",
+            "animated": False,
+            "tag": "<:filter_crystal_vocals:1582891385936289802>",
+        },
+        "filter_vocal_reduction": {
+            "id": 1582891388180242563,
+            "name": "filter_vocal_reduction",
+            "animated": False,
+            "tag": "<:filter_vocal_reduction:1582891388180242563>",
+        },
+        "filter_lofi_lounge": {
+            "id": 1582891390629584916,
+            "name": "filter_lofi_lounge",
+            "animated": False,
+            "tag": "<:filter_lofi_lounge:1582891390629584916>",
+        },
+        "filter_nightfall": {
+            "id": 1582891393179852880,
+            "name": "filter_nightfall",
+            "animated": False,
+            "tag": "<:filter_nightfall:1582891393179852880>",
+        },
+        "filter_slowed_reverie": {
+            "id": 1582891395738243134,
+            "name": "filter_slowed_reverie",
+            "animated": False,
+            "tag": "<:filter_slowed_reverie:1582891395738243134>",
+        },
+        "filter_vintage_vinyl": {
+            "id": 1582891400595509358,
+            "name": "filter_vintage_vinyl",
+            "animated": False,
+            "tag": "<:filter_vintage_vinyl:1582891400595509358>",
+        },
+        "filter_cinematic": {
+            "id": 1582891403472805888,
+            "name": "filter_cinematic",
+            "animated": False,
+            "tag": "<:filter_cinematic:1582891403472805888>",
+        },
+        "filter_underwater": {
+            "id": 1582891406081392721,
+            "name": "filter_underwater",
+            "animated": False,
+            "tag": "<:filter_underwater:1582891406081392721>",
+        },
+        "filter_custom": {
+            "id": 1582891408665354381,
+            "name": "filter_custom",
+            "animated": False,
+            "tag": "<:filter_custom:1582891408665354381>",
+        },
     }
 
     # Essential application emojis and their candidate filenames in assets/emojis
@@ -360,6 +480,22 @@ class EmojiManager:
         "owner": ["owner.png"],
         "partnered": ["partnered.png"],
         "verified": ["verified.png"],
+        "filter_off": ["filter_off.png"],
+        "filter_mobile": ["filter_mobile.png"],
+        "filter_spatial8d": ["filter_spatial8d.png"],
+        "filter_concert_hall": ["filter_concert_hall.png"],
+        "filter_live_arena": ["filter_live_arena.png"],
+        "filter_studio_master": ["filter_studio_master.png"],
+        "filter_deep_bass": ["filter_deep_bass.png"],
+        "filter_crystal_vocals": ["filter_crystal_vocals.png"],
+        "filter_vocal_reduction": ["filter_vocal_reduction.png"],
+        "filter_lofi_lounge": ["filter_lofi_lounge.png"],
+        "filter_nightfall": ["filter_nightfall.png"],
+        "filter_slowed_reverie": ["filter_slowed_reverie.png"],
+        "filter_vintage_vinyl": ["filter_vintage_vinyl.png"],
+        "filter_cinematic": ["filter_cinematic.png"],
+        "filter_underwater": ["filter_underwater.png"],
+        "filter_custom": ["filter_custom.png"],
     }
 
     # Normalized emoji name -> (Emojis attribute, EmojiPartials attribute)
@@ -427,6 +563,24 @@ class EmojiManager:
         "nexttrack": ("NEXT", "NEXT"),
         "pause": ("PAUSE_BUTTON", "PAUSE_BUTTON"),
         "play": ("PLAY_BUTTON", "PLAY_BUTTON"),
+        "filter_ctrl": ("FILTER_CTRL", "FILTER_CTRL"),
+        "filterctrl": ("FILTER_CTRL", "FILTER_CTRL"),
+        "filter_off": ("FILTER_OFF", "FILTER_OFF"),
+        "filter_mobile": ("FILTER_MOBILE", "FILTER_MOBILE"),
+        "filter_spatial8d": ("FILTER_SPATIAL8D", "FILTER_SPATIAL8D"),
+        "filter_concert_hall": ("FILTER_CONCERT_HALL", "FILTER_CONCERT_HALL"),
+        "filter_live_arena": ("FILTER_LIVE_ARENA", "FILTER_LIVE_ARENA"),
+        "filter_studio_master": ("FILTER_STUDIO_MASTER", "FILTER_STUDIO_MASTER"),
+        "filter_deep_bass": ("FILTER_DEEP_BASS", "FILTER_DEEP_BASS"),
+        "filter_crystal_vocals": ("FILTER_CRYSTAL_VOCALS", "FILTER_CRYSTAL_VOCALS"),
+        "filter_vocal_reduction": ("FILTER_VOCAL_REDUCTION", "FILTER_VOCAL_REDUCTION"),
+        "filter_lofi_lounge": ("FILTER_LOFI_LOUNGE", "FILTER_LOFI_LOUNGE"),
+        "filter_nightfall": ("FILTER_NIGHTFALL", "FILTER_NIGHTFALL"),
+        "filter_slowed_reverie": ("FILTER_SLOWED_REVERIE", "FILTER_SLOWED_REVERIE"),
+        "filter_vintage_vinyl": ("FILTER_VINTAGE_VINYL", "FILTER_VINTAGE_VINYL"),
+        "filter_cinematic": ("FILTER_CINEMATIC", "FILTER_CINEMATIC"),
+        "filter_underwater": ("FILTER_UNDERWATER", "FILTER_UNDERWATER"),
+        "filter_custom": ("FILTER_CUSTOM", "FILTER_CUSTOM"),
     }
 
     @classmethod
@@ -465,6 +619,7 @@ class EmojiManager:
 
         # Map of normalized name -> emoji dict {id, name, animated, tag}
         app_emoji_dict: Dict[str, dict] = {}
+        rest_fetch_ok = False
 
         # 2. Fetch via Discord API v10 REST
         if app_id and token:
@@ -478,6 +633,7 @@ class EmojiManager:
                 async with aiohttp.ClientSession(timeout=timeout) as session:
                     async with session.get(url, headers=headers) as resp:
                         if resp.status == 200:
+                            rest_fetch_ok = True
                             data = await resp.json()
                             items = data.get("items", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
                             log.info(f"[EmojiManager] REST: Found {len(items)} existing application emojis for App ID {app_id}.")
@@ -502,6 +658,7 @@ class EmojiManager:
         if not app_emoji_dict and hasattr(bot, "fetch_application_emojis"):
             try:
                 lib_emojis = await bot.fetch_application_emojis()
+                rest_fetch_ok = True
                 for em in lib_emojis:
                     norm = em.name.lower().replace("-", "_").replace(" ", "")
                     app_emoji_dict[norm] = {
@@ -514,14 +671,14 @@ class EmojiManager:
             except Exception as le:
                 log.debug(f"[EmojiManager] Library fetch application emojis error: {le}")
 
-        # 3. Auto-Upload missing emojis directly to application profile
+        # 3. Auto-Upload ONLY missing emojis (and ONLY when existing list fetch succeeded to avoid duplicates on restart)
         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         candidate_dirs = [
             os.path.join(base_dir, "assets", "emojis"),
             os.path.join(base_dir, "assets"),
         ]
 
-        if app_id and token:
+        if app_id and token and rest_fetch_ok:
             headers = {
                 "Authorization": f"Bot {token}",
                 "Content-Type": "application/json"
@@ -596,9 +753,10 @@ class EmojiManager:
         # True Application Emojis uploaded above work globally across all servers.
         pass
 
-        # 5. Integrate pre-configured known application emojis (user-specified, always take priority)
+        # 5. Seed pre-configured known application emojis only if not already returned by live REST
         for norm, d in cls.DEFAULT_KNOWN_EMOJIS.items():
-            app_emoji_dict[norm] = d
+            if norm not in app_emoji_dict:
+                app_emoji_dict[norm] = d
 
         # 6. Update global verified registries
         VERIFIED_BOT_EMOJI_IDS.clear()
@@ -607,6 +765,24 @@ class EmojiManager:
         # Always protect user-verified application emojis
         VERIFIED_BOT_EMOJI_IDS.add(1559661648011075664)  # playing (animated)
         VERIFIED_BOT_EMOJI_IDS.add(1520914584012328961)  # syncwarning (animated)
+        VERIFIED_BOT_EMOJI_IDS.add(1573698297728860231)  # s_arrow
+        VERIFIED_BOT_EMOJI_IDS.add(1582883352556609636)  # filter_ctrl
+        VERIFIED_BOT_EMOJI_IDS.add(1582891358841208923)  # filter_off
+        VERIFIED_BOT_EMOJI_IDS.add(1582891361139560480)  # filter_mobile
+        VERIFIED_BOT_EMOJI_IDS.add(1582891367376494743)  # filter_spatial8d
+        VERIFIED_BOT_EMOJI_IDS.add(1582891369662386256)  # filter_concert_hall
+        VERIFIED_BOT_EMOJI_IDS.add(1582891375828144158)  # filter_live_arena
+        VERIFIED_BOT_EMOJI_IDS.add(1582891379493965855)  # filter_studio_master
+        VERIFIED_BOT_EMOJI_IDS.add(1582891383558250699)  # filter_deep_bass
+        VERIFIED_BOT_EMOJI_IDS.add(1582891385936289802)  # filter_crystal_vocals
+        VERIFIED_BOT_EMOJI_IDS.add(1582891388180242563)  # filter_vocal_reduction
+        VERIFIED_BOT_EMOJI_IDS.add(1582891390629584916)  # filter_lofi_lounge
+        VERIFIED_BOT_EMOJI_IDS.add(1582891393179852880)  # filter_nightfall
+        VERIFIED_BOT_EMOJI_IDS.add(1582891395738243134)  # filter_slowed_reverie
+        VERIFIED_BOT_EMOJI_IDS.add(1582891400595509358)  # filter_vintage_vinyl
+        VERIFIED_BOT_EMOJI_IDS.add(1582891403472805888)  # filter_cinematic
+        VERIFIED_BOT_EMOJI_IDS.add(1582891406081392721)  # filter_underwater
+        VERIFIED_BOT_EMOJI_IDS.add(1582891408665354381)  # filter_custom
 
         for norm, d in app_emoji_dict.items():
             VERIFIED_BOT_EMOJI_IDS.add(d["id"])

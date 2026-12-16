@@ -16,12 +16,19 @@ import discord
 import cogs.music as music_mod
 from database import db
 from services.filter_config import (
+    CUSTOM_FILTER_LIMITS,
     FILTER_PRESETS,
     build_filter_graph,
+    FILTER_EMOJI_NAMES,
+    get_filter_emoji_tag,
+    get_filter_partial_emoji,
+    get_filter_thumbnail_url,
     get_preset_display_name,
     normalize_custom_params,
     resolve_preset_id,
+    step_custom_param,
 )
+from utils.emojis import Emojis
 from services.filter_service import FilterService
 from services.music_service import (
     MusicService,
@@ -428,6 +435,14 @@ class TestPhase3AudioFilters(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("Concert Hall (Best with headphones)" in lbl for lbl in labels))
         self.assertTrue(any("Mobile Clarity" in lbl for lbl in labels))
         self.assertEqual(len(view.custom_select.options), 1)
+        self.assertEqual(view.btn_off.label, "Turn Off")
+        self.assertEqual(view.btn_custom.label, "Custom")
+        # Ensure all SelectOptions & Buttons serialize cleanly for Discord API with custom PartialEmojis
+        serialized = view.to_components()
+        self.assertGreaterEqual(len(serialized), 3)
+        for opt in view.preset_select.options:
+            self.assertIsNotNone(opt.emoji.id, f"Option '{opt.value}' missing custom emoji ID")
+            self.assertLessEqual(len(opt.description), 100)
 
         # Disconnect via on_voice_state_update -> reconnect via ensure_voice keeps filter & volume!
         gid = 720099
@@ -469,6 +484,228 @@ class TestPhase3AudioFilters(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(q2.volume, 145)
         self.assertEqual(q2.active_filter_id, "concert_hall")
         cog.service.remove_queue(gid)
+
+    async def test_custom_studio_controls_access_control_and_clean_np_card(self):
+        self.assertEqual(Emojis.S_ARROW, "<:s_arrow:1573698297728860231>")
+        self.assertEqual(Emojis.FILTER_CTRL, "<:filter_ctrl:1582883352556609636>")
+        self.assertEqual(Emojis.SYNCINK_MUSIC, "<:syncinkmusic:1558918836303044688>")
+
+        bot = MagicMock()
+        bot.user = MagicMock(id=1500567606648897819)
+        bot.loop = asyncio.get_running_loop()
+        cog = music_mod.Music(bot)
+
+        # Standalone /filter command accepts empty/optional preset
+        self.assertEqual(cog.slash_filter.name, "filter")
+
+        # Custom step arithmetic + clamp boundaries (no typing raw numbers)
+        p = normalize_custom_params({})
+        p = step_custom_param(p, "bass", +1)
+        self.assertEqual(p["bass"], 2.0)
+        p_max = normalize_custom_params({"bass": 12.0})
+        p_max = step_custom_param(p_max, "bass", +1)
+        self.assertEqual(p_max["bass"], 12.0)
+
+        # CustomFilterView - / + / Reset / Save / Delete serialization & controls
+        gid = 720888
+        cview = music_mod.CustomFilterView(cog, guild_id=gid, user_id=456, params={"bass": 4.0}, selected_param="bass")
+        self.assertEqual(len(cview.param_select.options), len(CUSTOM_FILTER_LIMITS))
+        self.assertEqual(cview.btn_minus.label, "-")
+        self.assertEqual(cview.btn_plus.label, "+")
+        self.assertEqual(cview.btn_reset.label, "Reset")
+        self.assertEqual(cview.btn_save.label, "Save")
+        self.assertTrue(cview.to_components())
+
+        with patch.object(FilterService, "set_guild_filter", new=AsyncMock(side_effect=lambda g, f, pr=None: (f, normalize_custom_params(pr) if f == "custom" else {}))):
+            inter_btn = MagicMock(spec=discord.Interaction)
+            inter_btn.guild_id = gid
+            inter_btn.response = MagicMock()
+            inter_btn.response.defer = AsyncMock()
+            inter_btn.edit_original_response = AsyncMock()
+            await cview.on_plus(inter_btn)
+            self.assertEqual(cview.params["bass"], 6.0)
+            await cview.on_minus(inter_btn)
+            self.assertEqual(cview.params["bass"], 4.0)
+            await cview.on_reset(inter_btn)
+            self.assertEqual(cview.params["bass"], 0.0)
+            self.assertEqual(cog.service.get_queue(gid).active_filter_id, "off")
+
+        # Opener-or-DJ panel access control (blocks other random members even without dj_role_id)
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = gid
+        guild.owner_id = 111
+        opener = SimpleNamespace(id=456, roles=[], guild_permissions=SimpleNamespace(administrator=False, manage_guild=False))
+        stranger = SimpleNamespace(id=789, roles=[], guild_permissions=SimpleNamespace(administrator=False, manage_guild=False))
+        dj_role_obj = SimpleNamespace(id=9001)
+        dj_member = SimpleNamespace(id=999, roles=[dj_role_obj], guild_permissions=SimpleNamespace(administrator=False, manage_guild=False))
+        admin_member = SimpleNamespace(id=888, roles=[], guild_permissions=SimpleNamespace(administrator=False, manage_guild=True))
+
+        from services.settings_service import SettingsService
+        with patch.object(SettingsService, "get_guild_settings", new=AsyncMock(return_value={"dj_role_id": 9001})):
+            self.assertTrue(await cog._has_panel_access(guild, opener, 456))
+            self.assertTrue(await cog._has_panel_access(guild, dj_member, 456))
+            self.assertTrue(await cog._has_panel_access(guild, admin_member, 456))
+            self.assertFalse(await cog._has_panel_access(guild, stranger, 456))
+
+        with patch.object(SettingsService, "get_guild_settings", new=AsyncMock(return_value={"dj_role_id": None})):
+            self.assertTrue(await cog._has_panel_access(guild, opener, 456))
+            self.assertFalse(await cog._has_panel_access(guild, stranger, 456))
+
+        # Filter status embed: custom emojis + large (>=80px) thumbnail artwork + clean NP cards
+        off_embed = cog._build_filter_status_embed(gid, {"filter_id": "off", "name": "Off (Clean Default)"})
+        self.assertIn("<:syncinkmusic:1558918836303044688>", off_embed.description)
+        self.assertIn("<:s_arrow:1573698297728860231>", off_embed.description)
+        self.assertNotIn("✨", off_embed.description)
+        self.assertNotIn(":control_knobs:", off_embed.description)
+
+        on_embed = cog._build_filter_status_embed(
+            gid,
+            {
+                "filter_id": "custom",
+                "name": "Custom (bass=12, rotation=0.4, reverb=0.4)",
+                "speed": 1.0,
+                "switched_live": True,
+                "position": 252.0,
+                "headphones_recommended": True,
+            },
+        )
+        self.assertIn(get_filter_emoji_tag("custom"), on_embed.description)
+        self.assertIn("<:s_arrow:1573698297728860231>", on_embed.description)
+        self.assertNotIn("🎛️", on_embed.description)
+        self.assertNotIn("✨", on_embed.description)
+        self.assertNotIn(":control_knobs:", on_embed.description)
+        self.assertEqual(on_embed.thumbnail.url, get_filter_thumbnail_url("custom"))
+        self.assertIn("size=128", on_embed.thumbnail.url)
+
+        # Now Playing player card & /np must NOT display active filter info
+        q = cog.service.get_queue(gid)
+        q.active_filter_id = "spatial_8d"
+        q.active_filter_params = {}
+        q.current_track = Track(
+            url="https://youtube.com/watch?v=test",
+            title="Test Song",
+            clean_title="Test Song",
+            author="Artist",
+            duration=200,
+            stream_url="https://example.com/audio.webm",
+            thumbnail="https://example.com/cover.jpg",
+            requested_by=opener,
+            platform="youtube",
+        )
+        q.start_time = time.time() - 10.0
+
+        player_view = music_mod.MusicPlayerLayoutView(cog, q)
+        np_view = music_mod.NowPlayingLayoutView(q)
+        player_texts = [getattr(c, "content", "") for c in player_view.walk_children() if hasattr(c, "content")]
+        np_texts = [getattr(c, "content", "") for c in np_view.walk_children() if hasattr(c, "content")]
+        self.assertNotIn("Filter:", " ".join(player_texts))
+        self.assertNotIn("Spatial 8D", " ".join(player_texts))
+        self.assertNotIn("Filter:", " ".join(np_texts))
+        self.assertNotIn("Spatial 8D", " ".join(np_texts))
+        cog.service.remove_queue(gid)
+
+    async def test_live_filter_emoji_ids_and_restart_no_duplicates(self):
+        from utils.emoji_manager import EmojiManager
+        from utils.emojis import VERIFIED_BOT_EMOJI_IDS
+
+        # All 16 filter emojis resolve to distinct uploaded live IDs & large thumbnails
+        expected_ids = {
+            "off": 1582891358841208923,
+            "mobile_clarity": 1582891361139560480,
+            "spatial_8d": 1582891367376494743,
+            "concert_hall": 1582891369662386256,
+            "live_arena": 1582891375828144158,
+            "studio_master": 1582891379493965855,
+            "deep_bass": 1582891383558250699,
+            "crystal_vocals": 1582891385936289802,
+            "vocal_reduction": 1582891388180242563,
+            "lofi_lounge": 1582891390629584916,
+            "nightfall": 1582891393179852880,
+            "slowed_reverie": 1582891395738243134,
+            "vintage_vinyl": 1582891400595509358,
+            "cinematic": 1582891403472805888,
+            "underwater": 1582891406081392721,
+            "custom": 1582891408665354381,
+        }
+        self.assertEqual(set(expected_ids.keys()), set(FILTER_EMOJI_NAMES.keys()))
+
+        seen_ids = set()
+        for fid, eid in expected_ids.items():
+            ename = FILTER_EMOJI_NAMES[fid]
+            tag = get_filter_emoji_tag(fid)
+            partial = get_filter_partial_emoji(fid)
+            thumb = get_filter_thumbnail_url(fid)
+            self.assertEqual(tag, f"<:{ename}:{eid}>")
+            self.assertEqual(partial.id, eid)
+            self.assertEqual(partial.name, ename)
+            self.assertEqual(thumb, f"https://cdn.discordapp.com/emojis/{eid}.png?size=128")
+            self.assertIn(eid, VERIFIED_BOT_EMOJI_IDS)
+            self.assertNotIn(eid, seen_ids)
+            seen_ids.add(eid)
+
+        # Simulate bot restart when Discord REST returns all existing emojis -> 0 POST uploads
+        existing_items = [
+            {"id": str(eid), "name": FILTER_EMOJI_NAMES[fid], "animated": False}
+            for fid, eid in expected_ids.items()
+        ]
+        # Also include existing non-filter asset emojis so mock matches live Discord state
+        for idx, asset_name in enumerate(EmojiManager.EMOJI_ASSET_FILES.keys(), start=1):
+            if not asset_name.startswith("filter_"):
+                existing_items.append({"id": str(900000 + idx), "name": asset_name, "animated": False})
+        for nm, d in EmojiManager.DEFAULT_KNOWN_EMOJIS.items():
+            if not nm.startswith("filter_"):
+                existing_items.append({"id": str(d["id"]), "name": d["name"], "animated": d["animated"]})
+
+        post_calls = []
+
+        class _MockResp:
+            def __init__(self, status, payload):
+                self.status = status
+                self._payload = payload
+
+            async def json(self):
+                return self._payload
+
+            async def text(self):
+                return str(self._payload)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+        class _MockSession:
+            def __init__(self, get_status=200, **_kwargs):
+                self._status = get_status
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            def get(self, url, headers=None):
+                if self._status == 200:
+                    return _MockResp(200, {"items": existing_items})
+                return _MockResp(self._status, {"message": "error"})
+
+            def post(self, url, headers=None, json=None):
+                post_calls.append(json.get("name") if json else None)
+                return _MockResp(201, {"id": "999999", "name": (json or {}).get("name", "x"), "animated": False})
+
+        bot = MagicMock()
+        bot.application_id = 1500567606648897819
+        bot.http = MagicMock(token="fake-test-token")
+
+        with patch("utils.emoji_manager.aiohttp.ClientSession", side_effect=lambda *a, **kw: _MockSession(200)):
+            await EmojiManager.sync_application_emojis(bot)
+        self.assertEqual(post_calls, [], f"Restart must not re-upload existing emojis: {post_calls}")
+
+        # Even if REST GET fails on restart, must NOT blind-upload duplicates
+        with patch("utils.emoji_manager.aiohttp.ClientSession", side_effect=lambda *a, **kw: _MockSession(500)):
+            await EmojiManager.sync_application_emojis(bot)
+        self.assertEqual(post_calls, [], f"Failed REST fetch must not blind-upload duplicates: {post_calls}")
 
 
 if __name__ == "__main__":

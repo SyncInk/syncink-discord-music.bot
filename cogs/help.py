@@ -142,7 +142,7 @@ class Help(commands.Cog):
             ("/queue", "Display current track queue with interactive pagination controls."),
             ("/nowplaying (/np)", "Display real-time player card with live progress bar and upcoming tracks."),
             ("/volume <1-200>", "Adjust audio playback volume cleanly with post-gain limiter protection."),
-            ("/filter set | off | custom", "Studio audio filters (Spatial 8D, Mobile Clarity, custom EQ/speed & personal presets)."),
+            ("/filter [preset]", "Open interactive filter studio (Turn Off, Custom -/+ builder, presets & saves)."),
             ("/loop <off|track|queue>", "Toggle repeat mode for current track or entire queue."),
             ("/shuffle", "Randomly shuffle upcoming tracks in queue.")
         ]

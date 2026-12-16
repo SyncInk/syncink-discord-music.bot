@@ -4,7 +4,9 @@ All built-in presets, safe custom parameter limits, and Mobile Clarity configura
 so new presets can be added in one place without touching player or command logic.
 """
 from dataclasses import dataclass, field
+import re
 from typing import Any, Dict, List, Optional, Tuple
+import discord
 
 
 DEFAULT_FILTER_ID = "off"
@@ -21,6 +23,40 @@ CUSTOM_FILTER_LIMITS: Dict[str, Tuple[float, float, float]] = {
     "width": (-1.0, 1.0, 0.0),        # -1.0 = narrow/mono, 0.0 = natural, +1.0 = wide
 }
 
+CUSTOM_FILTER_STEPS: Dict[str, Tuple[float, str, str, str]] = {
+    # param_name: (step, label, unit, short_desc)
+    "bass": (2.0, "Bass", "dB", "Deep low-end warmth & sub punch (-12 to +12 dB)"),
+    "mid": (2.0, "Mid", "dB", "Vocal clarity & body (-12 to +12 dB)"),
+    "treble": (2.0, "Treble", "dB", "Sparkle & crisp highs (-12 to +12 dB)"),
+    "speed": (0.05, "Speed", "x", "Playback tempo (0.75x to 1.40x)"),
+    "pitch": (0.05, "Pitch", "x", "Key & voice pitch (0.75x to 1.35x)"),
+    "rotation": (0.20, "8D Rotation", "", "360-degree stereo swirl (0.0 to 1.0)"),
+    "reverb": (0.20, "Reverb", "", "Natural room echo depth (0.0 to 1.0)"),
+    "width": (0.25, "Stereo Width", "", "Narrow mono (-1) to wide (+1)"),
+}
+
+FILTER_EMOJI_NAMES: Dict[str, str] = {
+    "off": "filter_off",
+    "mobile_clarity": "filter_mobile",
+    "spatial_8d": "filter_spatial8d",
+    "concert_hall": "filter_concert_hall",
+    "live_arena": "filter_live_arena",
+    "studio_master": "filter_studio_master",
+    "deep_bass": "filter_deep_bass",
+    "crystal_vocals": "filter_crystal_vocals",
+    "vocal_reduction": "filter_vocal_reduction",
+    "lofi_lounge": "filter_lofi_lounge",
+    "nightfall": "filter_nightfall",
+    "slowed_reverie": "filter_slowed_reverie",
+    "vintage_vinyl": "filter_vintage_vinyl",
+    "cinematic": "filter_cinematic",
+    "underwater": "filter_underwater",
+    "custom": "filter_custom",
+}
+
+_FALLBACK_FILTER_CTRL_ID = 1582883352556609636
+_FALLBACK_SYNCINK_MUSIC_ID = 1558918836303044688
+
 
 @dataclass(frozen=True)
 class FilterPreset:
@@ -28,7 +64,7 @@ class FilterPreset:
     name: str
     description: str
     category: str = "Signature"
-    emoji: str = "🎛️"
+    emoji: str = "<:filter_ctrl:1582883352556609636>"
     headphones_recommended: bool = False
     uses_speed: bool = False
     speed: float = 1.0
@@ -87,15 +123,85 @@ def normalize_custom_params(raw: Optional[Dict[str, Any]]) -> Dict[str, float]:
     return out
 
 
+def step_custom_param(raw: Optional[Dict[str, Any]], param: str, direction: int) -> Dict[str, float]:
+    """Steps one custom filter parameter up (+1) or down (-1) cleanly within safe limits."""
+    out = normalize_custom_params(raw)
+    if param not in CUSTOM_FILTER_LIMITS:
+        return out
+    lo, hi, _ = CUSTOM_FILTER_LIMITS[param]
+    step = CUSTOM_FILTER_STEPS.get(param, (1.0, param, "", ""))[0]
+    sign = 1.0 if direction >= 0 else -1.0
+    nxt = out[param] + sign * step
+    out[param] = round(max(lo, min(hi, nxt)), 2)
+    return out
+
+
+def format_custom_param_value(param: str, val: float) -> str:
+    """Formats a single custom parameter value for readable button/embed display."""
+    _, _, unit, _ = CUSTOM_FILTER_STEPS.get(param, (1.0, param, "", ""))
+    v = round(float(val), 2)
+    if param in ("bass", "mid", "treble"):
+        sign = "+" if v > 0 else ""
+        return f"{sign}{v:g} {unit}".strip()
+    if unit == "x":
+        return f"{v:.2f}x"
+    if param == "width" and v > 0:
+        return f"+{v:g}"
+    return f"{v:g}"
+
+
+def _resolve_live_filter_emoji(filter_id: str) -> Tuple[str, int]:
+    """
+    Returns `(emoji_name, emoji_id)` for a filter from the synced Application Emoji registry,
+    cleanly falling back to verified `syncinkmusic` / `filter_ctrl` IDs before upload.
+    """
+    fid = (filter_id or "off").strip().lower()
+    want_name = FILTER_EMOJI_NAMES.get(fid, "filter_ctrl")
+    try:
+        from utils.emojis import VERIFIED_BOT_EMOJIS_BY_NAME, VERIFIED_BOT_EMOJI_IDS
+        tag = VERIFIED_BOT_EMOJIS_BY_NAME.get(want_name.lower())
+        if tag:
+            m = re.match(r'^<a?:([a-zA-Z0-9_~-]+):(\d+)>$', tag)
+            if m:
+                eid = int(m.group(2))
+                if eid in VERIFIED_BOT_EMOJI_IDS:
+                    return m.group(1), eid
+    except Exception:
+        pass
+    if fid == "off":
+        return "syncinkmusic", _FALLBACK_SYNCINK_MUSIC_ID
+    return "filter_ctrl", _FALLBACK_FILTER_CTRL_ID
+
+
+def get_filter_emoji_tag(filter_id: str, prefer_syncink_for_off: bool = False) -> str:
+    """Returns verified Discord `<:name:id>` markup for a filter or custom mode."""
+    if prefer_syncink_for_off and (filter_id or "off").strip().lower() == "off":
+        return f"<:syncinkmusic:{_FALLBACK_SYNCINK_MUSIC_ID}>"
+    ename, eid = _resolve_live_filter_emoji(filter_id)
+    return f"<:{ename}:{eid}>"
+
+
+def get_filter_partial_emoji(filter_id: str) -> discord.PartialEmoji:
+    """Returns `discord.PartialEmoji` using the verified Application Emoji ID."""
+    ename, eid = _resolve_live_filter_emoji(filter_id)
+    return discord.PartialEmoji(name=ename, id=eid, animated=False)
+
+
+def get_filter_thumbnail_url(filter_id: str) -> str:
+    """Returns the 128px PNG artwork URL (>= 80px) for a filter's Discord embed thumbnail."""
+    _, eid = _resolve_live_filter_emoji(filter_id)
+    return f"https://cdn.discordapp.com/emojis/{eid}.png?size=128"
+
+
 # Central registry: Clean Default ("off"), Mobile Clarity, and all 13 signature presets.
 # Order here controls menu and autocomplete presentation cleanly.
 FILTER_PRESETS: Dict[str, FilterPreset] = {
     "off": FilterPreset(
         id="off",
         name="Off (Clean Default)",
-        description="Natural transparent 48 kHz audio with zero EQ or effects.",
+        description="Natural 48 kHz sound with no audio effects.",
         category="Default",
-        emoji="✨",
+        emoji="<:filter_off:1582891358841208923>",
         headphones_recommended=False,
         is_mono_safe=True,
         aliases=("none", "reset", "clear", "default", "natural", "clean"),
@@ -104,9 +210,9 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "mobile_clarity": FilterPreset(
         id="mobile_clarity",
         name="Mobile Clarity",
-        description="Phone speaker optimization: sub-130Hz cut, vocal lift, mono-safe, zero clip.",
+        description="Clearer vocals and trimmed deep bass for phone speakers.",
         category="Device Tuning",
-        emoji="📱",
+        emoji="<:filter_mobile:1582891361139560480>",
         headphones_recommended=False,
         is_mono_safe=True,
         aliases=("mobile", "phone", "speaker", "phone speaker", "clarity"),
@@ -122,9 +228,9 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "spatial_8d": FilterPreset(
         id="spatial_8d",
         name="Spatial 8D",
-        description="Slow 360-degree stereo rotation with subtle airy depth. Best with headphones.",
+        description="Smooth 360-degree stereo movement. Best with headphones.",
         category="Spatial & Venue",
-        emoji="🎧",
+        emoji="<:filter_spatial8d:1582891367376494743>",
         headphones_recommended=True,
         aliases=("8d", "spatial", "rotation"),
         static_filters=(
@@ -136,9 +242,9 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "concert_hall": FilterPreset(
         id="concert_hall",
         name="Concert Hall",
-        description="Real acoustic reflections and subtle stereo width. Best with headphones.",
+        description="Warm hall reverb and light stereo width. Best with headphones.",
         category="Spatial & Venue",
-        emoji="🏛️",
+        emoji="<:filter_concert_hall:1582891369662386256>",
         headphones_recommended=True,
         aliases=("hall", "concert", "reverb"),
         static_filters=(
@@ -150,9 +256,9 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "live_arena": FilterPreset(
         id="live_arena",
         name="Live Arena",
-        description="Larger multi-tap echo & reverb for open crowd-venue feel. Best with headphones.",
+        description="Big stadium echo and room reverb. Best with headphones.",
         category="Spatial & Venue",
-        emoji="🏟️",
+        emoji="<:filter_live_arena:1582891375828144158>",
         headphones_recommended=True,
         aliases=("arena", "stadium", "live", "echo"),
         static_filters=(
@@ -165,9 +271,9 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "studio_master": FilterPreset(
         id="studio_master",
         name="Studio Master",
-        description="Balanced mastering EQ and gentle dynamic loudness control.",
+        description="Balanced mastering EQ and smooth loudness control.",
         category="EQ & Mastering",
-        emoji="🎚️",
+        emoji="<:filter_studio_master:1582891379493965855>",
         headphones_recommended=False,
         is_mono_safe=True,
         aliases=("master", "studio", "balanced"),
@@ -183,9 +289,9 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "deep_bass": FilterPreset(
         id="deep_bass",
         name="Deep Bass",
-        description="Controlled sub-bass punch and low-end weight without clipping.",
+        description="Stronger sub-bass punch without distortion or clipping.",
         category="EQ & Mastering",
-        emoji="🔊",
+        emoji="<:filter_deep_bass:1582891383558250699>",
         headphones_recommended=False,
         is_mono_safe=True,
         aliases=("bass", "bassboost", "bass boost", "sub"),
@@ -199,9 +305,9 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "crystal_vocals": FilterPreset(
         id="crystal_vocals",
         name="Crystal Vocals",
-        description="Clearer vocal midrange and crisp presence for lyrics & acoustic tracks.",
+        description="Brings singing voices and lyrics clearly forward.",
         category="EQ & Mastering",
-        emoji="🎤",
+        emoji="<:filter_crystal_vocals:1582891385936289802>",
         headphones_recommended=False,
         is_mono_safe=True,
         aliases=("vocals", "crystal", "vocal", "voice"),
@@ -216,9 +322,9 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "vocal_reduction": FilterPreset(
         id="vocal_reduction",
         name="Vocal Reduction",
-        description="Karaoke-style centre channel suppression preserving stereo instruments.",
+        description="Softens center lead vocals for karaoke playback.",
         category="Creative",
-        emoji="🎶",
+        emoji="<:filter_vocal_reduction:1582891388180242563>",
         headphones_recommended=False,
         aliases=("karaoke", "instrumental", "novocals", "vocal cut"),
         static_filters=(
@@ -230,9 +336,9 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "lofi_lounge": FilterPreset(
         id="lofi_lounge",
         name="Lo-Fi Lounge",
-        description="Warm analog low-pass tone, gently slowed (0.92x tempo).",
+        description="Warm mellow analog highs and a relaxed 0.92x pace.",
         category="Mood & Tempo",
-        emoji="☕",
+        emoji="<:filter_lofi_lounge:1582891390629584916>",
         headphones_recommended=False,
         uses_speed=True,
         speed=0.92,
@@ -248,9 +354,9 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "nightfall": FilterPreset(
         id="nightfall",
         name="Nightfall",
-        description="Uplifted pitch and faster tempo (1.22x) with crisp highs.",
+        description="Higher pitch and brisk, upbeat 1.22x tempo.",
         category="Mood & Tempo",
-        emoji="🌙",
+        emoji="<:filter_nightfall:1582891393179852880>",
         headphones_recommended=False,
         uses_speed=True,
         speed=1.22,
@@ -264,9 +370,9 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "slowed_reverie": FilterPreset(
         id="slowed_reverie",
         name="Slowed Reverie",
-        description="Dreamy slowed tempo (0.85x) blended with real multi-tap reverb. Best with headphones.",
+        description="Slow dreamy 0.85x pace with reverb. Best with headphones.",
         category="Mood & Tempo",
-        emoji="🌌",
+        emoji="<:filter_slowed_reverie:1582891395738243134>",
         headphones_recommended=True,
         uses_speed=True,
         speed=0.85,
@@ -281,9 +387,9 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "vintage_vinyl": FilterPreset(
         id="vintage_vinyl",
         name="Vintage Vinyl",
-        description="Narrow warm midrange and subtle analog turntable pitch wobble.",
+        description="Warm retro record tone with subtle turntable wobble.",
         category="Creative",
-        emoji="📀",
+        emoji="<:filter_vintage_vinyl:1582891400595509358>",
         headphones_recommended=False,
         aliases=("vinyl", "vintage", "retro", "warm"),
         static_filters=(
@@ -298,9 +404,9 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "cinematic": FilterPreset(
         id="cinematic",
         name="Cinematic",
-        description="Wide dynamic soundstage, deep low end, and ambient depth. Best with headphones.",
+        description="Wide theater soundstage and deep bass. Best with headphones.",
         category="Spatial & Venue",
-        emoji="🎬",
+        emoji="<:filter_cinematic:1582891403472805888>",
         headphones_recommended=True,
         aliases=("wide", "theater", "theatre", "epic"),
         static_filters=(
@@ -315,9 +421,9 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "underwater": FilterPreset(
         id="underwater",
         name="Underwater",
-        description="Heavy submerged low-pass cutoff with warm low end.",
+        description="Deep muffled submerged low-pass sound.",
         category="Creative",
-        emoji="🌊",
+        emoji="<:filter_underwater:1582891406081392721>",
         headphones_recommended=False,
         is_mono_safe=True,
         aliases=("submerged", "muffled", "deepwater"),
