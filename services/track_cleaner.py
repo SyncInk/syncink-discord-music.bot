@@ -171,6 +171,31 @@ def clean_track_metadata(raw_title: str, raw_uploader: str = '', entry: Optional
     if len(pipe_parts) >= 2:
         first_segment = pipe_parts[0]
         other_segments = pipe_parts[1:]
+        first_clean = re.sub(r'[\-_:\.]+', ' ', first_segment).strip().lower()
+        first_has_sep = (': ' in first_segment) or any(sep in first_segment for sep in [' - ', ' – ', ' — '])
+
+        explicit_pipe_artist = False
+        # Handle "Artist | Song Title - Full Audio | Movie | ..." formatting cleanly
+        if not first_has_sep and (first_clean in KNOWN_ARTISTS or any(first_clean == art for art in KNOWN_ARTISTS)) and other_segments:
+            extracted_artist = first_segment
+            explicit_pipe_artist = True
+            candidate_title_seg = other_segments[0]
+            if ': ' in candidate_title_seg:
+                _, cand_song = candidate_title_seg.split(': ', 1)
+                first_segment = cand_song.strip()
+            else:
+                for sep in [' - ', ' – ', ' — ']:
+                    if sep in candidate_title_seg:
+                        left, right = candidate_title_seg.split(sep, 1)
+                        low_right = right.strip().lower()
+                        if any(k in low_right for k in ['full audio', 'audio', 'video', 'lyric', 'official', 'song']):
+                            first_segment = left.strip()
+                        else:
+                            first_segment = left.strip()
+                        break
+                else:
+                    first_segment = candidate_title_seg.strip()
+            other_segments = other_segments[1:]
 
         filtered_artists = []
         known_artist_candidates = []
@@ -224,7 +249,7 @@ def clean_track_metadata(raw_title: str, raw_uploader: str = '', entry: Optional
 
         if not extracted_artist and candidate_artists:
             extracted_artist = ", ".join(candidate_artists[:2])
-        elif candidate_artists and (is_channel_label or not extracted_artist):
+        elif candidate_artists and not explicit_pipe_artist and (is_channel_label or not extracted_artist):
             extracted_artist = ", ".join(candidate_artists[:2])
 
     elif len(pipe_parts) == 1:

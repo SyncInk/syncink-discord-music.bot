@@ -17,6 +17,7 @@ from services.music_service import (
     RADIO_STATIONS,
     clean_title,
     format_duration,
+    sanitize_log_text,
 )
 from services.radio_service import (
     RadioService,
@@ -449,7 +450,7 @@ class MusicPlayerLayoutView(discord.ui.LayoutView):
             except Exception:
                 pass
             self.queue.now_playing_message = None
-        self.music_cog.start_inactivity_countdown(self.queue, delay=30, reason="empty_queue")
+        self.music_cog.start_inactivity_countdown(self.queue, delay=30, reason="stopped")
         self.music_cog.notify_dashboard(self.queue.guild_id)
         embed = discord.Embed(
             description=f"{Emojis.DELETE} Playback stopped and queue cleared.",
@@ -514,6 +515,19 @@ class MusicPlayerLayoutView(discord.ui.LayoutView):
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
 MusicPlayerView = MusicPlayerLayoutView
+
+
+class PlayProgressLayoutView(discord.ui.LayoutView):
+    """Lightweight Discord Components V2 status card shown within <1s while resolving audio."""
+    def __init__(self, query: str, status_text: str = "Searching for track & joining voice..."):
+        super().__init__(timeout=60.0)
+        q_disp = (query or "").strip()[:85]
+        txt = discord.ui.TextDisplay(
+            f"### {Emojis.LOOKING} Resolving Playback\n"
+            f"`{q_disp}`\n"
+            f"-# {status_text}"
+        )
+        self.add_item(discord.ui.Container(txt, accent_color=BRAND_COLOR))
 
 
 class TrackEnqueuedLayoutView(discord.ui.LayoutView):
@@ -860,7 +874,7 @@ class CountrySearchModal(discord.ui.Modal, title="Search Radio Countries"):
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer()
         search_query = self.query_input.value.strip()
-        matched = RadioService.get_instance().search_countries(search_query, limit=50)
+        matched = await asyncio.to_thread(RadioService.get_instance().search_countries, search_query, 50)
         if not matched:
             embed = discord.Embed(
                 description=f"### {Emojis.WARNING} No countries found matching **{search_query}**.\n{Emojis.S_ARROW} *Please try another country name or ISO 2-letter code.*",
@@ -1084,7 +1098,7 @@ class CountryRadioSelectView(discord.ui.View):
             q.radio_menu_url = interaction.message.jump_url
             q.radio_menu_message = interaction.message
         await interaction.response.defer()
-        self.countries = RadioService.get_instance().get_countries()
+        self.countries = await asyncio.to_thread(RadioService.get_instance().get_countries)
         self.current_page = 0
         self.is_filtered = False
         self.filter_label = None
@@ -1115,7 +1129,7 @@ class RadioStationSearchModal(discord.ui.Modal, title="Search Radio Stations"):
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer()
         search_query = self.query_input.value.strip()
-        matched = RadioService.get_instance().search_stations(self.parent_view.country_name, search_query, limit=100)
+        matched = await asyncio.to_thread(RadioService.get_instance().search_stations, self.parent_view.country_name, search_query, 100)
         if not matched:
             embed = discord.Embed(
                 description=f"### {Emojis.WARNING} No radio stations found matching **{search_query}** in {self.parent_view.flag} {self.parent_view.country_name}.",
@@ -1328,7 +1342,7 @@ class RadioStationSelectView(discord.ui.View):
             q.radio_menu_url = interaction.message.jump_url
             q.radio_menu_message = interaction.message
         await interaction.response.defer()
-        all_stations = RadioService.get_instance().get_country_stations(self.country_name, limit=150)
+        all_stations = await asyncio.to_thread(RadioService.get_instance().get_country_stations, self.country_name, 150)
         self.stations = all_stations or self.stations
         self.current_page = 0
         self.is_filtered = False
@@ -2376,6 +2390,7 @@ class Music(commands.Cog):
             member = interaction.guild.get_member(interaction.user.id) or interaction.user
 
         if not hasattr(member, "voice") or not member.voice or not member.voice.channel:
+            timing["cancel_progress"] = True
             await self.send_error_embed(
                 interaction,
                 description="You must be in a voice channel first! Please join a voice channel and try again.",
@@ -2386,6 +2401,7 @@ class Music(commands.Cog):
         channel = member.voice.channel
         permissions = channel.permissions_for(interaction.guild.me)
         if not permissions.view_channel or not permissions.connect or not permissions.speak:
+            timing["cancel_progress"] = True
             await self.send_error_embed(
                 interaction,
                 description=f"I need View Channel, Connect, and Speak permissions in {channel.mention}.",
@@ -2414,6 +2430,7 @@ class Music(commands.Cog):
                 listeners = [m for m in vc.channel.members if not m.bot]
                 is_active = vc.is_playing() or vc.is_paused()
                 if len(listeners) > 0 or is_active:
+                    timing["cancel_progress"] = True
                     await self.send_error_embed(
                         interaction,
                         description=(
@@ -2429,7 +2446,8 @@ class Music(commands.Cog):
                 await vc.move_to(channel)
             connect_ms = (time.perf_counter() - t_conn) * 1000.0
         except Exception as e:
-            log.exception("[Voice Connect Error] %s: %r", type(e).__name__, str(e))
+            timing["cancel_progress"] = True
+            log.exception("[Voice Connect Error] %s: %r", type(e).__name__, sanitize_log_text(str(e)))
             display_error, details = self._voice_error_details(e)
 
             await self.send_error_embed(
@@ -2532,21 +2550,35 @@ class Music(commands.Cog):
         queue.text_channel = target_channel
         queue.cancel_inactivity()
 
-        # Actively learn member music taste from manual /play commands
-        t_taste = time.perf_counter()
-        for t in tracks:
+        allow_in_place = bool(isinstance(timing, dict) and timing.get("allow_in_place_edit"))
+        progress_task = timing.get("progress_task") if isinstance(timing, dict) else None
+        if progress_task:
+            if not progress_task.done() and not (isinstance(timing, dict) and timing.get("progress_in_flight")):
+                progress_task.cancel()
             try:
-                AutoPlayService.get_instance().record_track_play(interaction.user.id, t, manual=True)
-            except Exception as e:
-                log.debug(f"[AutoPlay Taste Learning] {e}")
-        taste_ms = (time.perf_counter() - t_taste) * 1000.0
+                await progress_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        progress_shown = bool(isinstance(timing, dict) and timing.get("progress_shown"))
 
         is_first = queue.current_track is None and not (queue.voice_client and queue.voice_client.is_playing())
+        taste_ms = 0.0
 
         if is_first:
             first_track = tracks.pop(0)
             queue.tracks.extend(tracks)
             await self.play_track(queue, first_track)
+            if queue.tracks:
+                self.service.schedule_pre_resolve(queue, delay=0.8)
+
+            # Record extra queued tracks cleanly after audio has started (first_track is already recorded in play_track)
+            t_taste = time.perf_counter()
+            for t in tracks:
+                try:
+                    AutoPlayService.get_instance().record_track_play(interaction.user.id, t, manual=True)
+                except Exception as e:
+                    log.debug(f"[AutoPlay Taste Learning] {e}")
+            taste_ms = (time.perf_counter() - t_taste) * 1000.0
 
             t_reply_start = time.perf_counter()
             if queue.now_playing_message:
@@ -2569,15 +2601,27 @@ class Music(commands.Cog):
                     f"{Emojis.S_ARROW} *Player controls active in {dedicated.mention}*"
                 )
                 conf_embed = make_success_embed(confirm_desc)
+                if progress_shown:
+                    try:
+                        await interaction.delete_original_response()
+                    except Exception:
+                        pass
                 if interaction.response.is_done():
                     await interaction.followup.send(embed=conf_embed, ephemeral=True)
                 else:
                     await interaction.response.send_message(embed=conf_embed, ephemeral=True)
             else:
-                if interaction.response.is_done():
-                    msg = await interaction.followup.send(view=view)
-                else:
-                    msg = await interaction.response.send_message(view=view)
+                msg = None
+                if allow_in_place and interaction.response.is_done():
+                    try:
+                        msg = await interaction.edit_original_response(view=view)
+                    except Exception:
+                        msg = None
+                if msg is None:
+                    if interaction.response.is_done():
+                        msg = await interaction.followup.send(view=view)
+                    else:
+                        msg = await interaction.response.send_message(view=view)
                 queue.now_playing_message = msg
 
             reply_ms = (time.perf_counter() - t_reply_start) * 1000.0
@@ -2596,6 +2640,7 @@ class Music(commands.Cog):
             total_added = len(tracks)
             queue.tracks.extend(tracks)
             added_track = tracks[0]
+            self.service.schedule_pre_resolve(queue, delay=0.2)
             if isinstance(timing, dict):
                 t0 = timing.get("t0", t_enq)
                 log.info(
@@ -2624,6 +2669,11 @@ class Music(commands.Cog):
                     f"### {Emojis.QUEUE} Added **{total_added}** track(s) to queue\n"
                     f"{Emojis.S_ARROW} *View queue and player in {dedicated.mention}*"
                 )
+                if progress_shown:
+                    try:
+                        await interaction.delete_original_response()
+                    except Exception:
+                        pass
                 if interaction.response.is_done():
                     await interaction.followup.send(embed=make_success_embed(conf_desc), ephemeral=True)
                 else:
@@ -2640,18 +2690,63 @@ class Music(commands.Cog):
                     )
                     if added_track.thumbnail:
                         embed.set_thumbnail(url=added_track.thumbnail)
+                    if progress_shown:
+                        try:
+                            await interaction.delete_original_response()
+                        except Exception:
+                            pass
                     if interaction.response.is_done():
                         await interaction.followup.send(embed=embed)
                     else:
                         await interaction.response.send_message(embed=embed)
                 else:
                     view = TrackEnqueuedLayoutView(added_track, position=queue.size)
-                    if interaction.response.is_done():
-                        await interaction.followup.send(view=view)
-                    else:
-                        await interaction.response.send_message(view=view)
+                    edited = False
+                    if allow_in_place and interaction.response.is_done():
+                        try:
+                            await interaction.edit_original_response(view=view)
+                            edited = True
+                        except Exception:
+                            edited = False
+                    if not edited:
+                        if interaction.response.is_done():
+                            await interaction.followup.send(view=view)
+                        else:
+                            await interaction.response.send_message(view=view)
 
-    async def play_track(self, queue: GuildMusicQueue, track: Track, start_position: float = 0.0) -> bool:
+            for t in tracks:
+                try:
+                    AutoPlayService.get_instance().record_track_play(interaction.user.id, t, manual=True)
+                except Exception as e:
+                    log.debug(f"[AutoPlay Taste Learning] {e}")
+
+    async def _retry_track_fresh_url(
+        self,
+        queue: GuildMusicQueue,
+        track: Track,
+        expected_token: int,
+        start_position: float = 0.0,
+    ):
+        """Retries a failed/403 track once with a freshly extracted stream URL without dropping queue state."""
+        async with queue.advance_lock:
+            if queue.playback_token != expected_token or queue.manual_skip:
+                return
+            queue.playback_token += 1
+        self.service.invalidate_stream_cache(track)
+        ok = await self.play_track(queue, track, start_position=start_position, retry_count=1)
+        if ok and queue.now_playing_message:
+            try:
+                await queue.now_playing_message.edit(view=MusicPlayerLayoutView(self, queue))
+            except Exception:
+                pass
+
+    async def play_track(
+        self,
+        queue: GuildMusicQueue,
+        track: Track,
+        start_position: float = 0.0,
+        retry_count: int = 0,
+    ) -> bool:
         t_play_start = time.perf_counter()
         timing = getattr(queue, "_play_timing", None)
         if not isinstance(timing, dict):
@@ -2677,6 +2772,8 @@ class Music(commands.Cog):
                 return
             src = queue.active_audio_source
             buf_ms = getattr(src, "first_buffer_ms", None)
+            if buf_ms is None:
+                buf_ms = timing.get("buffering_first_pcm_ms")
             t0 = timing.get("t0", t_play_start)
             total_ms = (time.perf_counter() - t0) * 1000.0
             timing["buffering_first_pcm_ms"] = round(float(buf_ms or 0.0), 1)
@@ -2721,20 +2818,21 @@ class Music(commands.Cog):
                 pass
 
         try:
-            # yt-dlp media URLs are signed and short-lived. Resolve again when the
-            # track actually starts, especially for items that waited in the queue.
-            await self.service.refresh_stream_url(track, timing=timing)
-            audio_source = self.service.create_audio_source(
+            # Resolve stream URL with expiry-aware cache; force fresh URL on retry
+            await self.service.refresh_stream_url(track, force_refresh=(retry_count > 0), timing=timing)
+            audio_source = await self.service.create_verified_audio_source(
                 track,
                 volume=queue.volume,
                 seek_seconds=queue.seek_offset,
                 on_first_frame=_on_first_frame,
                 on_first_buffered=_on_first_buffered,
                 timing=timing,
+                max_retries=2 if not track.is_radio else 0,
             )
             queue.active_audio_source = audio_source
         except Exception as src_err:
-            log.error(f"[Audio Source Error] {src_err}")
+            safe_err = sanitize_log_text(str(src_err))
+            log.error(f"[Audio Source Error] {safe_err}")
             queue.active_audio_source = None
             if queue.voice_client and (queue.voice_client.is_playing() or queue.voice_client.is_paused()):
                 try:
@@ -2750,7 +2848,7 @@ class Music(commands.Cog):
             if queue.text_channel:
                 await self.send_error_embed(
                     queue.text_channel,
-                    description=f"Audio Decoder Error: `{src_err}`",
+                    description=f"Audio Decoder Error: `{safe_err}`",
                     details="The audio stream could not be loaded or decoded.",
                     delay=30
                 )
@@ -2758,10 +2856,34 @@ class Music(commands.Cog):
             return False
 
         def _after_playback(error):
+            src_ref = audio_source
             if queue.playback_token == playback_token:
                 queue.active_audio_source = None
             if error:
-                log.error(f"[Audio Playback Error] {error}")
+                log.error(f"[Audio Playback Error] {sanitize_log_text(str(error))}")
+
+            early_403 = bool(
+                getattr(src_ref, "is_http_403", False)
+                or (getattr(src_ref, "failed_early", False) and getattr(src_ref, "real_frames_read", 0) < 15)
+            )
+            if (
+                early_403
+                and retry_count == 0
+                and not queue.manual_skip
+                and not track.is_radio
+                and queue.playback_token == playback_token
+                and not self.bot.loop.is_closed()
+            ):
+                log.warning(
+                    f"[Audio Recovery] Stream aborted early (http_403={getattr(src_ref, 'is_http_403', False)}, "
+                    f"frames={getattr(src_ref, 'real_frames_read', 0)}); retrying once with fresh URL for {track.clean_title!r}"
+                )
+                asyncio.run_coroutine_threadsafe(
+                    self._retry_track_fresh_url(queue, track, playback_token, start_position=queue.seek_offset),
+                    self.bot.loop,
+                )
+                return
+
             if not self.bot.loop.is_closed():
                 asyncio.run_coroutine_threadsafe(
                     self.advance_queue(queue, expected_token=playback_token), self.bot.loop
@@ -2818,6 +2940,11 @@ class Music(commands.Cog):
                                         if trk_obj is not None and (is_fallback_artwork(cur_trk_thumb) or is_unofficial_video_artwork(cur_trk_thumb)):
                                             trk_obj.thumbnail = official
                                             self.notify_dashboard(gid)
+                                            if queue.playback_token == playback_token and queue.now_playing_message:
+                                                try:
+                                                    await queue.now_playing_message.edit(view=MusicPlayerLayoutView(self, queue))
+                                                except Exception:
+                                                    pass
 
                                 q = """
                                     INSERT INTO listening_history (guild_id, discord_user_id, track_title, track_author, track_url, duration, platform, thumbnail_url)
@@ -2854,6 +2981,8 @@ class Music(commands.Cog):
                             )
                         if queue.autoplay:
                             AutoPlayService.get_instance().trigger_prefetch(queue, self.service, bot=self.bot)
+                if queue.tracks:
+                    self.service.schedule_pre_resolve(queue, delay=0.8)
                 return True
             except Exception as play_err:
                 log.error(f"[Playback Play Error] {play_err}")
@@ -3106,7 +3235,18 @@ class Music(commands.Cog):
         if queue.is_247:
             return
         queue.cancel_inactivity()
-        queue.inactivity_task = asyncio.create_task(self._inactivity_countdown(queue.guild_id, delay=delay, reason=reason))
+        # Keep voice alive between consecutive tracks when listeners remain; shorter cleanup when alone or /stop
+        if reason == "empty_queue":
+            try:
+                idle_keepalive = max(60, int(os.getenv("VOICE_IDLE_TIMEOUT", "180")))
+            except ValueError:
+                idle_keepalive = 180
+            effective_delay = max(delay, idle_keepalive)
+        elif reason == "alone":
+            effective_delay = max(delay, 45)
+        else:
+            effective_delay = delay
+        queue.inactivity_task = asyncio.create_task(self._inactivity_countdown(queue.guild_id, delay=effective_delay, reason=reason))
 
     async def _inactivity_countdown(self, guild_id: int, delay: int = 30, reason: str = "empty_queue"):
         try:
@@ -3213,7 +3353,7 @@ class Music(commands.Cog):
 
         stations = getattr(queue, "active_country_stations", None)
         if not stations:
-            stations = RadioService.get_instance().get_country_stations(country_name, limit=150)
+            stations = await asyncio.to_thread(RadioService.get_instance().get_country_stations, country_name, 150)
             queue.active_country_stations = stations
 
         if not stations:
@@ -3339,7 +3479,7 @@ class Music(commands.Cog):
         queue.text_channel = dedicated or target.channel
         queue.cancel_inactivity()
 
-        stations = RadioService.get_instance().get_country_stations(country_name, limit=150)
+        stations = await asyncio.to_thread(RadioService.get_instance().get_country_stations, country_name, 150)
         if not stations:
             self.start_inactivity_countdown(queue, delay=60)
             await self.send_error_embed(
@@ -3392,7 +3532,7 @@ class Music(commands.Cog):
         queue.tracks.clear()
 
         if stations is None:
-            stations = RadioService.get_instance().get_country_stations(country_name, limit=150)
+            stations = await asyncio.to_thread(RadioService.get_instance().get_country_stations, country_name, 150)
 
         stream_started = False
         try:
@@ -3546,6 +3686,7 @@ class Music(commands.Cog):
                 listeners = [m for m in vc.channel.members if not m.bot]
                 is_active = vc.is_playing() or vc.is_paused()
                 if len(listeners) > 0 or is_active:
+                    timing["cancel_progress"] = True
                     await self.send_error_embed(
                         ctx,
                         description=(
@@ -3723,6 +3864,10 @@ class Music(commands.Cog):
             "platform": platform,
             "gateway_lag_ms": round(gateway_lag_ms, 1),
             "defer_ack_ms": round(defer_ack_ms, 1),
+            "allow_in_place_edit": True,
+            "progress_shown": False,
+            "progress_in_flight": False,
+            "cancel_progress": False,
         }
         log.info(
             f"[PlayTiming] [gid={interaction.guild_id}] step=interaction_received "
@@ -3743,15 +3888,57 @@ class Music(commands.Cog):
             )
             return
 
-        # 2. Connect voice, resolve dedicated channel, and search/extract concurrently!
+        # 2. Connect voice, resolve dedicated channel, search/extract, and emit <1s progress update concurrently!
         voice_task = asyncio.create_task(self.ensure_voice(interaction, timing=timing))
         dedicated_task = asyncio.create_task(self.get_dedicated_text_channel(interaction.guild))
         search_task = asyncio.create_task(
-            self.service.search_and_extract(query, interaction.user, platform=platform, limit=1, timing=timing)
+            self.service.search_and_extract(
+                query,
+                interaction.user,
+                platform=platform,
+                limit=1,
+                defer_artwork=True,
+                timing=timing,
+            )
         )
+
+        async def _send_progress_update():
+            try:
+                await asyncio.sleep(0.08)
+                if timing.get("cancel_progress") or (search_task.done() and voice_task.done()):
+                    return
+                timing["progress_in_flight"] = True
+                await interaction.edit_original_response(view=PlayProgressLayoutView(query))
+                timing["progress_shown"] = True
+                prog_ms = round((time.perf_counter() - t_recv) * 1000.0, 1)
+                timing["progress_reply_ms"] = prog_ms
+                log.info(f"[PlayTiming] [gid={interaction.guild_id}] step=progress_reply elapsed={prog_ms}ms")
+            except (asyncio.CancelledError, Exception):
+                pass
+            finally:
+                timing["progress_in_flight"] = False
+
+        progress_task = asyncio.create_task(_send_progress_update())
+        timing["progress_task"] = progress_task
+
+        async def _clear_progress_before_error():
+            timing["cancel_progress"] = True
+            if not progress_task.done() and not timing.get("progress_in_flight"):
+                progress_task.cancel()
+            try:
+                await progress_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            if timing.get("progress_shown"):
+                try:
+                    await interaction.delete_original_response()
+                except Exception:
+                    pass
+                timing["progress_shown"] = False
 
         vc = await voice_task
         if not vc:
+            await _clear_progress_before_error()
             for t in (search_task, dedicated_task):
                 if not t.done():
                     t.cancel()
@@ -3765,11 +3952,14 @@ class Music(commands.Cog):
         try:
             tracks = await search_task
         except Exception as e:
-            log.error(f"[Music Search Error] {e}")
-            await self.send_error_embed(interaction, description=f"Track lookup failed: `{e}`", delay=30)
+            await _clear_progress_before_error()
+            safe_err = sanitize_log_text(str(e))
+            log.error(f"[Music Search Error] {safe_err}")
+            await self.send_error_embed(interaction, description=f"Track lookup failed: `{safe_err}`", delay=30)
             return
 
         if not tracks:
+            await _clear_progress_before_error()
             await self.send_error_embed(interaction, description=f"No tracks found for: **{query}**", is_warning=True)
             return
 
@@ -3779,14 +3969,32 @@ class Music(commands.Cog):
             await self.enqueue_and_play(interaction, tracks)
         except Exception as e:
             queue._play_timing = None
-            log.error(f"[Enqueue Error] {e}")
-            await self.send_error_embed(interaction, description=f"Could not start playback: `{e}`", delay=30)
+            await _clear_progress_before_error()
+            safe_err = sanitize_log_text(str(e))
+            log.error(f"[Enqueue Error] {safe_err}")
+            await self.send_error_embed(interaction, description=f"Could not start playback: `{safe_err}`", delay=30)
+
+    @slash_play.autocomplete("query")
+    async def play_query_autocomplete(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        try:
+            pairs = await self.service.autocomplete_queries(current)
+            return [
+                app_commands.Choice(name=label[:100], value=val[:100])
+                for label, val in pairs[:25]
+            ]
+        except Exception:
+            return []
 
     @app_commands.command(name="radio", description="Tune into endless live radio stations from any country worldwide.")
     @app_commands.describe(country="Country name or ISO code (e.g. India, United States, Japan, etc.)")
     async def slash_radio(self, interaction: discord.Interaction, country: Optional[str] = None):
         if not country:
-            view = CountryRadioSelectView(self, interaction.user)
+            countries = await asyncio.to_thread(RadioService.get_instance().get_countries)
+            view = CountryRadioSelectView(self, interaction.user, countries=countries)
             embed = discord.Embed(
                 description=f"### {Emojis.RADIO} Worldwide Country Radio\nSelect a country below (Pg 1/{view.total_pages}) or click 🔍 to search worldwide:",
                 color=BRAND_COLOR
@@ -3964,7 +4172,7 @@ class Music(commands.Cog):
             except Exception:
                 pass
             queue.now_playing_message = None
-        self.start_inactivity_countdown(queue, delay=30, reason="empty_queue")
+        self.start_inactivity_countdown(queue, delay=30, reason="stopped")
         self.notify_dashboard(interaction.guild_id)
         embed = make_success_embed(f"### {Emojis.DELETE} Stopped playback and cleared the session.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -4332,7 +4540,7 @@ class Music(commands.Cog):
         # Run voice join, dedicated channel lookup, and track extraction concurrently!
         voice_task = asyncio.create_task(self.ensure_voice_ctx(ctx))
         dedicated_task = asyncio.create_task(self.get_dedicated_text_channel(ctx.guild))
-        search_task = asyncio.create_task(self.service.search_and_extract(query, ctx.author, platform="auto", limit=1))
+        search_task = asyncio.create_task(self.service.search_and_extract(query, ctx.author, platform="auto", limit=1, defer_artwork=True))
 
         vc = await voice_task
         if not vc:
@@ -4363,7 +4571,8 @@ class Music(commands.Cog):
     @commands.command(name="radio", description="Tune into endless live radio stations from any country worldwide.")
     async def cmd_radio(self, ctx: commands.Context, *, country: Optional[str] = None):
         if not country:
-            view = CountryRadioSelectView(self, ctx.author)
+            countries = await asyncio.to_thread(RadioService.get_instance().get_countries)
+            view = CountryRadioSelectView(self, ctx.author, countries=countries)
             embed = discord.Embed(
                 description=f"### {Emojis.RADIO} Worldwide Country Radio\nSelect a country below (Pg 1/{view.total_pages}) or click 🔍 to search worldwide:",
                 color=BRAND_COLOR
@@ -4531,7 +4740,7 @@ class Music(commands.Cog):
             except Exception:
                 pass
             queue.now_playing_message = None
-        self.start_inactivity_countdown(queue, delay=30, reason="empty_queue")
+        self.start_inactivity_countdown(queue, delay=30, reason="stopped")
         embed = make_success_embed(f"### {Emojis.DELETE} Stopped playback and cleared the session.")
         await ctx.send(embed=embed, delete_after=10)
         if ctx.message:

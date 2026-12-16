@@ -1,8 +1,12 @@
 import asyncio
+import concurrent.futures
 import os
 import re
 import shutil
+import tempfile
 import time
+import urllib.parse
+from collections import deque
 from dataclasses import dataclass
 from typing import Tuple, Any, Callable, Dict, List, Optional
 import queue
@@ -18,6 +22,60 @@ try:
 except ImportError:
     yt_dlp = None
     log.warning("[Music Service] yt-dlp is not installed. Run ?fixmusic to auto-install dependencies.")
+
+
+_SENSITIVE_QUERY_RE = re.compile(r"([?&](?:sig|lsig|sparams|token|key|auth|signature|Authorization|Cookie)=)[^&\s]+", re.IGNORECASE)
+_URL_QUERY_RE = re.compile(r"(https?://[^\s/]+/[^\s?]*)\?[^\s\"']+")
+_SENSITIVE_HDR_LINE_RE = re.compile(r"(?im)^.*(?:cookie|authorization|set-cookie|x-goog-visitor-id).*$")
+
+
+def sanitize_log_text(text: str) -> str:
+    """Scrubs URL signatures, cookies, and authorization headers before logging (Condition 7)."""
+    if not text:
+        return ""
+    cleaned = _SENSITIVE_HDR_LINE_RE.sub("[REDACTED_HEADER]", str(text))
+    cleaned = _SENSITIVE_QUERY_RE.sub(r"\1[REDACTED]", cleaned)
+    cleaned = _URL_QUERY_RE.sub(r"\1?[REDACTED_PARAMS]", cleaned)
+    return cleaned
+
+
+def extract_url_expiry(stream_url: str, max_ttl: float = 1800.0, safety_margin: float = 300.0) -> float:
+    """
+    Parses the CDN signature expiry timestamp (`expire=` query or `/expire/<ts>/` path)
+    and returns an internal cache deadline at least `safety_margin` seconds before expiry.
+    """
+    now = time.time()
+    default_deadline = now + min(900.0, max_ttl)
+    if not stream_url or not isinstance(stream_url, str):
+        return default_deadline
+    try:
+        parsed = urllib.parse.urlparse(stream_url)
+        qs = urllib.parse.parse_qs(parsed.query)
+        exp_val = None
+        if "expire" in qs and qs["expire"]:
+            exp_val = float(qs["expire"][0])
+        else:
+            m = re.search(r"/expire/(\d{9,12})(?:/|$)", parsed.path or "")
+            if m:
+                exp_val = float(m.group(1))
+        if exp_val and exp_val > now + 60.0:
+            # Never hold stale URLs past (expire - 5 min), and cap cache lifetime to 30 min
+            return min(exp_val - safety_margin, now + max_ttl)
+    except Exception:
+        pass
+    return default_deadline
+
+
+def sanitize_user_agent(headers: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Extracts a safe single-line User-Agent for FFmpeg without ever copying cookies or auth headers."""
+    if not headers or not isinstance(headers, dict):
+        return None
+    for k, v in headers.items():
+        if str(k).lower() == "user-agent" and isinstance(v, str):
+            ua = re.sub(r"[\r\n]+", " ", v).strip()
+            if ua and "cookie" not in ua.lower() and "authorization" not in ua.lower():
+                return ua[:300]
+    return None
 
 def ensure_opus_loaded() -> bool:
     """Ensures native libopus C library is loaded for smooth, stutter-free Discord voice encoding."""
@@ -186,6 +244,9 @@ class Track:
     radio_station_id: Optional[str] = None
     is_autoplay: bool = False
     _stream_resolved_at: float = 0.0
+    _stream_expires_at: float = 0.0
+    stream_user_agent: Optional[str] = None
+    stream_codec: Optional[str] = None
 
     @property
     def formatted_duration(self) -> str:
@@ -229,6 +290,7 @@ class GuildMusicQueue:
         self.last_autoplay_meta: Optional[Dict[str, Any]] = None
         self.session_played_history: List[str] = []
         self.session_artists: List[str] = []
+        self.preresolve_task: Optional[asyncio.Task] = None
         self._play_timing: Optional[Dict[str, Any]] = None
 
     @property
@@ -291,25 +353,77 @@ class BufferedAudioSource(discord.AudioSource):
         buffer_size: int = 150,
         on_first_frame: Optional[Callable[[], None]] = None,
         on_first_buffered: Optional[Callable[[], None]] = None,
+        stderr_file: Optional[Any] = None,
     ):
         # 150 frames * 20ms = 3.0 seconds of audio pre-buffering
         self.original = source
         self._buffer: queue.Queue = queue.Queue(maxsize=buffer_size)
         self._stopped = threading.Event()
+        self._first_data_event = threading.Event()
         self._finished = False
         self._on_first_frame = on_first_frame
         self._on_first_buffered = on_first_buffered
+        self._stderr_file = stderr_file
+        self._timing: Optional[Dict[str, Any]] = None
         self._created_at: float = time.perf_counter()
         self._first_read_logged: bool = False
         self.first_buffer_ms: Optional[float] = None
         self.first_audio_ms: Optional[float] = None
         self.underruns_before_start: int = 0
+        self.frames_decoded: int = 0
         self.real_frames_read: int = 0
         self.audio_started: bool = False
+        self.is_http_403: bool = False
+        self.failed_early: bool = False
+        self.stderr_summary: str = ""
+        self._current_error: Optional[Exception] = None
 
         self._thread = threading.Thread(target=self._fill_buffer, daemon=True)
         self._thread.start()
         self._underrun_count = 0
+
+    def _inspect_stderr_on_early_exit(self):
+        """Safely reads sanitized FFmpeg stderr tail if stream ended before meaningful audio."""
+        if self._stopped.is_set():
+            return
+        if self.frames_decoded < 15:
+            err_txt = ""
+            if self._stderr_file is not None:
+                # Give FFmpeg up to 80ms to flush stderr and exit cleanly
+                for _ in range(4):
+                    try:
+                        self._stderr_file.flush()
+                        self._stderr_file.seek(0)
+                        raw = self._stderr_file.read(4096)
+                        if isinstance(raw, bytes):
+                            err_txt = raw.decode("utf-8", errors="ignore")
+                        elif isinstance(raw, str):
+                            err_txt = raw
+                        if err_txt.strip():
+                            break
+                    except Exception:
+                        break
+                    time.sleep(0.02)
+            orig_err = getattr(self.original, "_current_error", None)
+            if not orig_err and hasattr(self.original, "original"):
+                orig_err = getattr(self.original.original, "_current_error", None)
+            if orig_err:
+                err_txt = f"{err_txt}\n{orig_err}".strip()
+
+            clean_err = sanitize_log_text(err_txt)
+            self.stderr_summary = clean_err[:500]
+            low = clean_err.lower()
+            if (
+                "403 forbidden" in low
+                or "http error 403" in low
+                or "returned 403" in low
+                or "410 gone" in low
+                or "http error 410" in low
+            ):
+                self.is_http_403 = True
+                self.failed_early = True
+            elif self.frames_decoded == 0 or "error opening input" in low or "server returned 4" in low:
+                self.failed_early = True
 
     @property
     def elapsed_audio_seconds(self) -> float:
@@ -324,16 +438,33 @@ class BufferedAudioSource(discord.AudioSource):
         if hasattr(self.original, "volume"):
             self.original.volume = val
 
+    def wait_until_ready(self, timeout: float = 0.45) -> bool:
+        """Waits briefly for the first decoded PCM frame or early FFmpeg exit (e.g. HTTP 403)."""
+        self._first_data_event.wait(timeout=max(0.0, float(timeout)))
+        if self._stopped.is_set():
+            return False
+        if self.is_http_403 or self.failed_early:
+            return False
+        if self._finished and self.frames_decoded == 0:
+            return False
+        return True
+
     def _fill_buffer(self):
         try:
             while not self._stopped.is_set():
                 try:
                     data = self.original.read()
                     if not data:
+                        self._inspect_stderr_on_early_exit()
                         break
+                    self.frames_decoded += 1
+                    first_frame_ready = False
                     if not self._first_read_logged:
                         self._first_read_logged = True
+                        first_frame_ready = True
                         self.first_buffer_ms = (time.perf_counter() - self._created_at) * 1000.0
+                        if self._timing is not None:
+                            self._timing["buffering_first_pcm_ms"] = round(self.first_buffer_ms, 1)
                         if self._on_first_buffered:
                             cb_buf = self._on_first_buffered
                             self._on_first_buffered = None
@@ -344,14 +475,18 @@ class BufferedAudioSource(discord.AudioSource):
                     while not self._stopped.is_set():
                         try:
                             self._buffer.put(data, timeout=0.1)
+                            if first_frame_ready:
+                                self._first_data_event.set()
                             break
                         except queue.Full:
                             continue
                 except Exception as e:
-                    log.debug(f"[BufferedAudioSource] Reader exit: {e}")
+                    log.debug(f"[BufferedAudioSource] Reader exit: {sanitize_log_text(str(e))}")
+                    self._inspect_stderr_on_early_exit()
                     break
         finally:
             self._finished = True
+            self._first_data_event.set()
 
     def read(self) -> bytes:
         if self._stopped.is_set():
@@ -385,15 +520,30 @@ class BufferedAudioSource(discord.AudioSource):
             return b"\x00" * 3840
 
     def cleanup(self):
-        self._stopped.set()
+        stopped = getattr(self, "_stopped", None)
+        if stopped is not None:
+            stopped.set()
         self._finished = True
-        try:
-            self.original.cleanup()
-        except Exception:
-            pass
-        while not self._buffer.empty():
+        fde = getattr(self, "_first_data_event", None)
+        if fde is not None:
+            fde.set()
+        orig = getattr(self, "original", None)
+        if orig is not None:
             try:
-                self._buffer.get_nowait()
+                orig.cleanup()
+            except Exception:
+                pass
+        stderr_f = getattr(self, "_stderr_file", None)
+        if stderr_f is not None:
+            try:
+                stderr_f.close()
+            except Exception:
+                pass
+            self._stderr_file = None
+        buf = getattr(self, "_buffer", None)
+        while buf is not None and not buf.empty():
+            try:
+                buf.get_nowait()
             except queue.Empty:
                 break
 
@@ -401,10 +551,15 @@ class BufferedAudioSource(discord.AudioSource):
 class MusicService:
     _instance: Optional['MusicService'] = None
 
+    SEARCH_CACHE_TTL = 900.0       # 15 minutes
+    SPOTIFY_CACHE_TTL = 300.0      # 5 minutes
+    AUTOCOMPLETE_CACHE_TTL = 300.0 # 5 minutes
+    MAX_CACHE_ENTRIES = 250
+
     def __init__(self):
         self.queues: Dict[int, GuildMusicQueue] = {}
         self.ydl_opts = {
-            'format': 'bestaudio/bestaudio*/best/ba/b',
+            'format': 'bestaudio[acodec=opus]/bestaudio/best/ba/b',
             'noplaylist': True,
             'quiet': True,
             'no_warnings': True,
@@ -412,20 +567,264 @@ class MusicService:
             'extract_flat': False,
             'source_address': '0.0.0.0',
             'skip_download': True,
-            'socket_timeout': 10,
-            'http_headers': {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                'Accept-Language': 'en-US,en;q=0.9',
-            },
-            'extractor_args': {
-                'youtube': {
-                    'player_client': ['android', 'mweb', 'web', 'ios'],
-                    'lang': ['en'],
-                }
-            },
+            'socket_timeout': 5,
+            'retries': 2,
+            'extractor_retries': 1,
             'js_runtimes': {'node': {}},
         }
+        self._stream_primary_opts = {
+            'format': 'bestaudio[acodec=opus]/bestaudio/best',
+            'noplaylist': True,
+            'quiet': True,
+            'no_warnings': True,
+            'extract_flat': False,
+            'source_address': '0.0.0.0',
+            'skip_download': True,
+            'socket_timeout': 5,
+            'retries': 1,
+            'extractor_retries': 1,
+            'extractor_args': {'youtube': {'player_client': ['visionos']}},
+            'js_runtimes': {'node': {}},
+        }
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=4, thread_name_prefix="syncink_ytdlp"
+        )
+        self._thread_local = threading.local()
+        self._search_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+        self._stream_cache: Dict[str, Dict[str, Any]] = {}
+        self._spotify_cache: Dict[str, Tuple[float, Tuple[Optional[str], List[Any], Dict[str, Any]]]] = {}
+        self._autocomplete_cache: Dict[str, Tuple[float, List[Tuple[str, str]]]] = {}
+        self._http_session: Optional[aiohttp.ClientSession] = None
+        self._http_session_loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def _get_ydl(self, profile_key: str, opts: Dict[str, Any]):
+        """Returns a per-thread cached YoutubeDL instance to avoid repeated plugin/player init."""
+        ydl_map = getattr(self._thread_local, "ydl_map", None)
+        if ydl_map is None:
+            ydl_map = {}
+            self._thread_local.ydl_map = ydl_map
+        inst = ydl_map.get(profile_key)
+        if inst is None:
+            inst = yt_dlp.YoutubeDL(dict(opts))
+            ydl_map[profile_key] = inst
+        return inst
+
+    async def _get_http_session(self) -> aiohttp.ClientSession:
+        loop = asyncio.get_running_loop()
+        if (
+            self._http_session is None
+            or self._http_session.closed
+            or self._http_session_loop is not loop
+        ):
+            self._http_session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=3.0, connect=1.2),
+                headers={"User-Agent": "SyncInkRadio/3.5 (+https://syncink.site)"},
+            )
+            self._http_session_loop = loop
+        return self._http_session
+
+    @staticmethod
+    def _trim_cache(cache_dict: Dict[Any, Any], max_items: int):
+        if len(cache_dict) <= max_items:
+            return
+        # Drop oldest quarter based on cached timestamp
+        def _ts(item):
+            v = item[1]
+            if isinstance(v, tuple):
+                return float(v[0])
+            if isinstance(v, dict):
+                return float(v.get("resolved_at", 0.0))
+            return 0.0
+        oldest = sorted(cache_dict.items(), key=_ts)[: max(1, len(cache_dict) // 4)]
+        for k, _ in oldest:
+            cache_dict.pop(k, None)
+
+    @staticmethod
+    def _stream_cache_key(track: Track) -> str:
+        if track.platform == "spotify" or "open.spotify.com" in (track.url or ""):
+            if track.url and "open.spotify.com" in track.url:
+                return f"sp::{track.url.strip()}"
+            return f"sp::{track.title.strip().lower()}::{(track.author or '').strip().lower()}"
+        return (track.url or track.title or "").strip()
+
+    def invalidate_stream_cache(self, track: Track) -> None:
+        key = self._stream_cache_key(track)
+        self._stream_cache.pop(key, None)
+        if track.url:
+            self._stream_cache.pop(track.url.strip(), None)
+        track.stream_url = ""
+        track._stream_resolved_at = 0.0
+        track._stream_expires_at = 0.0
+
+    def _get_valid_cached_stream(self, track: Track) -> Optional[Dict[str, Any]]:
+        now = time.time()
+        key = self._stream_cache_key(track)
+        entry = self._stream_cache.get(key)
+        if not entry:
+            return None
+        if now >= float(entry.get("expires_at", 0.0)):
+            self._stream_cache.pop(key, None)
+            return None
+        return entry
+
+    def _store_cached_stream(self, track: Track, info: Dict[str, Any]) -> None:
+        s_url = info.get("url")
+        if not s_url or not str(s_url).startswith("http"):
+            return
+        now = time.time()
+        expires_at = extract_url_expiry(s_url)
+        ua = sanitize_user_agent(info.get("http_headers"))
+        acodec = str(info.get("acodec") or "")
+        track.stream_url = s_url
+        track._stream_resolved_at = now
+        track._stream_expires_at = expires_at
+        track.stream_user_agent = ua
+        track.stream_codec = acodec or None
+        track.is_live = bool(info.get("is_live", track.is_live))
+
+        if not track.is_radio and not track.is_live:
+            key = self._stream_cache_key(track)
+            self._stream_cache[key] = {
+                "stream_url": s_url,
+                "expires_at": expires_at,
+                "resolved_at": now,
+                "user_agent": ua,
+                "format_id": info.get("format_id"),
+                "acodec": acodec,
+                "abr": info.get("abr"),
+                "asr": info.get("asr"),
+                "is_live": track.is_live,
+                "thumbnail": track.thumbnail,
+            }
+            self._trim_cache(self._stream_cache, self.MAX_CACHE_ENTRIES)
+
+    async def autocomplete_queries(self, current: str) -> List[Tuple[str, str]]:
+        """Fast (<1s) autocomplete suggestions for /play with 5-minute TTL cache."""
+        q = (current or "").strip()
+        if not q:
+            return [
+                ("Kesariya — Arijit Singh", "Kesariya Arijit Singh"),
+                ("Tum Mile — Neeraj Shridhar", "Tum Mile Neeraj Shridhar"),
+                ("Blinding Lights — The Weeknd", "Blinding Lights The Weeknd"),
+                ("Apna Bana Le — Arijit Singh", "Apna Bana Le Arijit Singh"),
+                ("Starboy — The Weeknd", "Starboy The Weeknd"),
+            ]
+
+        if q.startswith(("http://", "https://", "spotify:")):
+            lbl = f"Play link: {q}"[:100]
+            return [(lbl, q[:100])]
+
+        if len(q) < 2:
+            # Check in-memory search cache prefixes cleanly without network delay
+            q_low = q.lower()
+            quick: List[Tuple[str, str]] = []
+            for _, (_, items) in list(self._search_cache.items()):
+                for it in items:
+                    label = f"{it['clean_title']} — {it['author']}" if it.get("author") else it["clean_title"]
+                    if q_low in label.lower():
+                        val = f"{it['clean_title']} {it['author']}".strip()[:100]
+                        if all(existing[1].lower() != val.lower() for existing in quick):
+                            quick.append((label[:100], val))
+                            if len(quick) >= 10:
+                                return quick
+            return quick
+
+        cache_key = q.lower()
+        cached = self._autocomplete_cache.get(cache_key)
+        now = time.time()
+        if cached and (now - cached[0]) < self.AUTOCOMPLETE_CACHE_TTL:
+            return cached[1]
+
+        results: List[Tuple[str, str]] = []
+        seen_vals = set()
+        try:
+            session = await self._get_http_session()
+            itunes_url = f"https://itunes.apple.com/search?term={urllib.parse.quote(q)}&entity=song&limit=10"
+            async with session.get(itunes_url, timeout=aiohttp.ClientTimeout(total=1.1, connect=0.6)) as resp:
+                if resp.status == 200:
+                    data = await resp.json(content_type=None)
+                    for item in data.get("results") or []:
+                        t_name = str(item.get("trackName") or "").strip()
+                        a_name = str(item.get("artistName") or "").strip()
+                        if not t_name:
+                            continue
+                        val = f"{t_name} {a_name}".strip()[:100]
+                        v_low = val.lower()
+                        if v_low in seen_vals:
+                            continue
+                        seen_vals.add(v_low)
+                        label = f"{t_name} — {a_name}"[:100] if a_name else t_name[:100]
+                        results.append((label, val))
+                        if len(results) >= 15:
+                            break
+        except Exception as err:
+            log.debug(f"[/play Autocomplete] Lookup skipped: {type(err).__name__}")
+
+        if results:
+            self._autocomplete_cache[cache_key] = (now, results)
+            self._trim_cache(self._autocomplete_cache, self.MAX_CACHE_ENTRIES)
+        return results
+
+    def schedule_pre_resolve(self, queue: GuildMusicQueue, delay: float = 0.8) -> None:
+        """Asynchronously pre-resolves the next track in queue so transitions start instantly."""
+        if not queue or not queue.tracks:
+            return
+        next_track = queue.tracks[0]
+        if getattr(next_track, "is_radio", False) or getattr(next_track, "platform", "") == "radio":
+            return
+        if self._get_valid_cached_stream(next_track):
+            return
+        if (
+            getattr(next_track, "stream_url", "").startswith("http")
+            and time.time() < getattr(next_track, "_stream_expires_at", 0.0)
+        ):
+            return
+
+        existing = getattr(queue, "preresolve_task", None)
+        if existing and not existing.done():
+            return
+
+        target_url = next_track.url
+
+        async def _worker():
+            try:
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                if not queue.tracks or queue.tracks[0].url != target_url:
+                    return
+                trk = queue.tracks[0]
+                t_pre = time.perf_counter()
+                await self.refresh_stream_url(trk)
+                # Also warm square cover artwork in background cache while waiting
+                if not trk.is_live and not trk.is_radio:
+                    try:
+                        from services.artwork_service import ArtworkService, is_fallback_artwork, is_unofficial_video_artwork
+                        if is_fallback_artwork(trk.thumbnail) or is_unofficial_video_artwork(trk.thumbnail):
+                            official = await ArtworkService.resolve_official_artwork(
+                                trk.clean_title or trk.title,
+                                trk.author or "",
+                                trk.url or "",
+                                existing_thumb=None,
+                                platform=trk.platform or "youtube",
+                            )
+                            if official and not is_fallback_artwork(official) and not is_unofficial_video_artwork(official):
+                                trk.thumbnail = official
+                    except Exception:
+                        pass
+                log.info(
+                    f"[PreResolve] Next track warmed in {(time.perf_counter() - t_pre) * 1000.0:.1f}ms: "
+                    f"{trk.clean_title!r}"
+                )
+            except asyncio.CancelledError:
+                pass
+            except Exception as pre_err:
+                log.debug(f"[PreResolve] Skipped for next track: {sanitize_log_text(str(pre_err))}")
+
+        try:
+            loop = asyncio.get_running_loop()
+            queue.preresolve_task = loop.create_task(_worker())
+        except RuntimeError:
+            pass
 
     @classmethod
     def get_instance(cls) -> 'MusicService':
@@ -442,6 +841,10 @@ class MusicService:
         if guild_id in self.queues:
             q = self.queues[guild_id]
             q.cancel_inactivity()
+            for task_attr in ("preresolve_task", "prefetch_task"):
+                t = getattr(q, task_attr, None)
+                if t and not t.done():
+                    t.cancel()
             q.tracks.clear()
             q.current_track = None
             del self.queues[guild_id]
@@ -450,15 +853,15 @@ class MusicService:
         """Resolves Spotify track title via public Spotify oEmbed API."""
         try:
             oembed_url = f"https://open.spotify.com/oembed?url={url}"
-            async with aiohttp.ClientSession() as session:
-                async with session.get(oembed_url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        title = data.get("title", "")
-                        thumbnail = data.get("thumbnail_url")
-                        return {"search_query": title, "thumbnail": thumbnail}
+            session = await self._get_http_session()
+            async with session.get(oembed_url, timeout=aiohttp.ClientTimeout(total=4)) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    title = data.get("title", "")
+                    thumbnail = data.get("thumbnail_url")
+                    return {"search_query": title, "thumbnail": thumbnail}
         except Exception as e:
-            log.warning(f"Spotify oEmbed resolve error: {e}")
+            log.warning(f"Spotify oEmbed resolve error: {sanitize_log_text(str(e))}")
         return None
 
     @staticmethod
@@ -548,9 +951,10 @@ class MusicService:
         expected_title: Optional[str] = None,
         expected_artist: Optional[str] = None,
         expected_artwork: Optional[str] = None,
+        defer_artwork: bool = False,
         timing: Optional[Dict[str, Any]] = None,
     ) -> List[Track]:
-        """Extracts playable Tracks using yt-dlp with official Spotify API, official scoring, and square cover resolution."""
+        """Extracts playable Tracks using cached yt-dlp/Spotify extraction, official scoring, and smart TTL caches."""
         from services.artwork_service import ArtworkService, is_fallback_artwork, is_unofficial_video_artwork
 
         t_search_start = time.perf_counter()
@@ -567,13 +971,70 @@ class MusicService:
             else None
         )
 
+        # Check query search cache before hitting external extractors (except playlists or explicit bypasses)
+        is_text_or_url = not query.lower().startswith("radio:")
+        is_url_q = query.startswith(("http://", "https://"))
+        is_music_text_q = (not is_url_q) and is_text_or_url and detected_platform not in ("soundcloud", "radio")
+        eff_prefer_official = prefer_official if prefer_official is not None else is_music_text_q
+        search_cache_key = f"{query.lower()}::{detected_platform}::{limit}::{eff_prefer_official}::{expected_duration or 0}"
+
+        if is_text_or_url:
+            sc_hit = self._search_cache.get(search_cache_key)
+            if sc_hit and (time.time() - sc_hit[0]) < self.SEARCH_CACHE_TTL:
+                cached_tracks: List[Track] = []
+                for tpl in sc_hit[1]:
+                    t_obj = Track(
+                        title=expected_title or tpl["title"],
+                        clean_title=(clean_title(expected_title) or expected_title) if expected_title else tpl["clean_title"],
+                        author=expected_artist or tpl["author"],
+                        duration=tpl["duration"],
+                        url=tpl["url"],
+                        stream_url="",
+                        thumbnail=forced_thumbnail or tpl["thumbnail"],
+                        platform=tpl["platform"],
+                        requested_by=requester,
+                        is_live=tpl["is_live"],
+                        is_radio=tpl["is_radio"],
+                    )
+                    # Attach still-valid unexpired CDN stream URL from _stream_cache if present
+                    valid_st = self._get_valid_cached_stream(t_obj)
+                    if valid_st:
+                        t_obj.stream_url = valid_st["stream_url"]
+                        t_obj._stream_resolved_at = valid_st["resolved_at"]
+                        t_obj._stream_expires_at = valid_st["expires_at"]
+                        t_obj.stream_user_agent = valid_st.get("user_agent")
+                        t_obj.stream_codec = valid_st.get("acodec") or None
+                    cached_tracks.append(t_obj)
+
+                if cached_tracks:
+                    hit_ms = round((time.perf_counter() - t_search_start) * 1000.0, 2)
+                    timing["search_total_ms"] = hit_ms
+                    timing["search_cache_hit"] = True
+                    timing["metadata_total_ms"] = 0.0
+                    timing["artwork_lookup_ms"] = 0.0
+                    timing["stream_resolved_in_search"] = bool(cached_tracks[0]._stream_expires_at > time.time())
+                    log.info(
+                        f"[PlayTiming] step=search cache=HIT query={query!r} elapsed={hit_ms}ms "
+                        f"stream_cached={timing['stream_resolved_in_search']} tracks={len(cached_tracks)}"
+                    )
+                    return cached_tracks
+
         # Check for Spotify links / URIs
         from services.spotify import SpotifyResolver
         if SpotifyResolver.is_spotify_url_or_uri(query):
             detected_platform = "spotify"
             t_sp = time.perf_counter()
+            sp_key = f"{query}::{100}"
+            sp_hit = self._spotify_cache.get(sp_key)
             try:
-                res_type, normalized_tracks, container = await SpotifyResolver.resolve(query, limit=100)
+                if sp_hit and (time.time() - sp_hit[0]) < self.SPOTIFY_CACHE_TTL:
+                    res_type, normalized_tracks, container = sp_hit[1]
+                    timing["spotify_cache_hit"] = True
+                else:
+                    res_type, normalized_tracks, container = await SpotifyResolver.resolve(query, limit=100)
+                    if normalized_tracks:
+                        self._spotify_cache[sp_key] = (time.time(), (res_type, normalized_tracks, container))
+                        self._trim_cache(self._spotify_cache, self.MAX_CACHE_ENTRIES)
                 timing["spotify_resolve_ms"] = round((time.perf_counter() - t_sp) * 1000.0, 1)
                 if normalized_tracks:
                     tracks: List[Track] = []
@@ -585,19 +1046,37 @@ class MusicService:
                                 author=nt.artist,
                                 duration=nt.duration_sec,
                                 url=nt.original_url,
-                                stream_url="",  # Lazy resolution right before playback in refresh_stream_url
+                                stream_url="",
                                 thumbnail=nt.artwork,
                                 platform="spotify",
                                 requested_by=requester,
                                 is_live=False,
                             )
                         )
-                    # If single track, resolve stream immediately for zero-lag start
+                    # If single track, resolve playable stream immediately in one step
                     if len(tracks) == 1:
                         try:
                             await self.refresh_stream_url(tracks[0], timing=timing)
                         except Exception as ex:
-                            log.warning(f"[Spotify Extract] Immediate stream resolution for '{tracks[0].title}': {ex}")
+                            log.warning(f"[Spotify Extract] Immediate stream resolution for '{tracks[0].title}': {sanitize_log_text(str(ex))}")
+                    self._search_cache[search_cache_key] = (
+                        time.time(),
+                        [
+                            {
+                                "title": tr.title,
+                                "clean_title": tr.clean_title,
+                                "author": tr.author,
+                                "duration": tr.duration,
+                                "url": tr.url,
+                                "thumbnail": tr.thumbnail,
+                                "platform": tr.platform,
+                                "is_live": tr.is_live,
+                                "is_radio": tr.is_radio,
+                            }
+                            for tr in tracks
+                        ],
+                    )
+                    self._trim_cache(self._search_cache, self.MAX_CACHE_ENTRIES)
                     timing["search_total_ms"] = round((time.perf_counter() - t_search_start) * 1000.0, 1)
                     log.info(
                         f"[PlayTiming] step=search platform=spotify resolve={timing['spotify_resolve_ms']}ms "
@@ -606,7 +1085,7 @@ class MusicService:
                     return tracks
             except Exception as se:
                 timing["spotify_resolve_ms"] = round((time.perf_counter() - t_sp) * 1000.0, 1)
-                log.warning(f"[Spotify Extract] Spotify resolve error: {se}. Falling back to oEmbed...")
+                log.warning(f"[Spotify Extract] Spotify resolve error: {sanitize_log_text(str(se))}. Falling back to oEmbed...")
 
             # Fallback to public oEmbed if Spotify resolver encountered error
             meta = await self.resolve_spotify(query)
@@ -644,56 +1123,64 @@ class MusicService:
             else:
                 search_query = f"ytsearch{limit}:{query}"
 
-        loop = asyncio.get_event_loop()
-        opts = dict(self.ydl_opts)
+        loop = asyncio.get_running_loop()
         q_low = query.lower()
-        is_single_fast = (limit <= 1) and (not use_official_scoring) and ("list=" not in q_low) and ("/playlist" not in q_low) and ("/sets/" not in q_low)
-        opts['extract_flat'] = False if is_single_fast else 'in_playlist'
+        is_single_fast = (
+            (limit <= 1)
+            and (not use_official_scoring)
+            and ("list=" not in q_low)
+            and ("/playlist" not in q_low)
+            and ("/sets/" not in q_low)
+        )
 
-        def _extract(opts_to_use):
+        # Select primary ydl profile: direct single YouTube URLs use visionos client (~1.6s), flat searches use default flat
+        if is_single_fast:
+            primary_key = "stream_visionos" if detected_platform in ("youtube", "auto") else "stream_default"
+            primary_opts = self._stream_primary_opts if primary_key == "stream_visionos" else self.ydl_opts
+        else:
+            primary_key = "search_flat"
+            primary_opts = dict(self.ydl_opts)
+            primary_opts["extract_flat"] = "in_playlist"
+
+        def _extract(profile_key: str, opts_to_use: Dict[str, Any], target_q: str):
             if yt_dlp is None:
                 raise RuntimeError("yt-dlp is not installed. An administrator can run `?fixmusic` or `pip install yt-dlp` to enable audio playback.")
             t_ydl_init = time.perf_counter()
-            with yt_dlp.YoutubeDL(opts_to_use) as ydl:
-                t_ydl_ext = time.perf_counter()
-                res = ydl.extract_info(search_query, download=False)
-                t_ydl_end = time.perf_counter()
-                timing["search_ydl_init_ms"] = round((t_ydl_ext - t_ydl_init) * 1000.0, 1)
-                timing["search_ydl_extract_ms"] = round((t_ydl_end - t_ydl_ext) * 1000.0, 1)
-                return res
+            ydl = self._get_ydl(profile_key, opts_to_use)
+            t_ydl_ext = time.perf_counter()
+            res = ydl.extract_info(target_q, download=False)
+            t_ydl_end = time.perf_counter()
+            timing["search_ydl_init_ms"] = round((t_ydl_ext - t_ydl_init) * 1000.0, 1)
+            timing["search_ydl_extract_ms"] = round((t_ydl_end - t_ydl_ext) * 1000.0, 1)
+            return res
 
         t_ydl_call = time.perf_counter()
         info = None
         try:
-            info = await loop.run_in_executor(None, _extract, opts)
+            info = await loop.run_in_executor(self._executor, _extract, primary_key, primary_opts, search_query)
         except Exception as primary_err:
-            log.warning(f"[Music Extract] Primary extraction failed for '{search_query}': {primary_err}")
-            # Format / client retry with broad format
-            fb_opts = dict(opts)
-            fb_opts['format'] = 'best/ba/b'
-            fb_opts.pop('extractor_args', None)
+            log.warning(f"[Music Extract] Primary ({primary_key}) failed for '{search_query}': {sanitize_log_text(str(primary_err))}")
+            # Fallback to default yt-dlp client without visionos args
+            fb_key = "search_default_fb" if is_single_fast else "search_flat"
+            fb_opts = dict(self.ydl_opts)
+            fb_opts["extract_flat"] = False if is_single_fast else "in_playlist"
             try:
-                info = await loop.run_in_executor(None, _extract, fb_opts)
+                info = await loop.run_in_executor(self._executor, _extract, fb_key, fb_opts, search_query)
             except Exception as fb_err:
-                log.warning(f"[Music Extract] Fallback format extraction failed: {fb_err}")
-                # If search query is not a direct URL and not soundcloud, attempt soundcloud fallback
+                log.warning(f"[Music Extract] Default fallback failed: {sanitize_log_text(str(fb_err))}")
                 if not query.startswith("http://") and not query.startswith("https://") and detected_platform != "soundcloud":
                     log.info(f"[Music Extract] Attempting SoundCloud fallback for: {query}")
                     sc_query = f"scsearch{limit}:{query}"
-                    def _sc_fallback():
-                        sc_opts = dict(self.ydl_opts)
-                        sc_opts.pop('extractor_args', None)
-                        sc_opts['extract_flat'] = 'in_playlist'
-                        with yt_dlp.YoutubeDL(sc_opts) as ydl:
-                            return ydl.extract_info(sc_query, download=False)
+                    sc_opts = dict(self.ydl_opts)
+                    sc_opts["extract_flat"] = "in_playlist"
                     try:
-                        info = await loop.run_in_executor(None, _sc_fallback)
+                        info = await loop.run_in_executor(self._executor, _extract, "search_sc_fb", sc_opts, sc_query)
                         detected_platform = "soundcloud"
                     except Exception as sc_err:
-                        log.error(f"[Music Extract] SoundCloud fallback also failed: {sc_err}")
-                        raise RuntimeError(f"Audio extraction failed: {primary_err}")
+                        log.error(f"[Music Extract] SoundCloud fallback also failed: {sanitize_log_text(str(sc_err))}")
+                        raise RuntimeError(f"Audio extraction failed: {sanitize_log_text(str(primary_err))}")
                 else:
-                    raise RuntimeError(f"Audio extraction failed: {primary_err}")
+                    raise RuntimeError(f"Audio extraction failed: {sanitize_log_text(str(primary_err))}")
 
         if not info:
             return []
@@ -728,6 +1215,7 @@ class MusicService:
                 entries = clean_entries[:limit]
 
         tracks: List[Track] = []
+        cache_templates: List[Dict[str, Any]] = []
 
         for entry in entries:
             if not entry:
@@ -755,20 +1243,25 @@ class MusicService:
             if thumb and (is_fallback_artwork(thumb) or is_unofficial_video_artwork(thumb)):
                 thumb = None
             if not thumb and not is_live and detected_platform != "radio":
-                t_art = time.perf_counter()
-                try:
-                    official = await ArtworkService.resolve_official_artwork(
-                        c_title or raw_title,
-                        artist,
-                        webpage_url,
-                        existing_thumb=None,
-                        platform=detected_platform,
-                    )
-                    if official and not is_fallback_artwork(official) and not is_unofficial_video_artwork(official):
-                        thumb = official
-                except Exception:
-                    pass
-                artwork_total_ms += (time.perf_counter() - t_art) * 1000.0
+                hit, cached_art = ArtworkService.get_cached(c_title or raw_title, artist)
+                if hit:
+                    if cached_art and not is_fallback_artwork(cached_art) and not is_unofficial_video_artwork(cached_art):
+                        thumb = cached_art
+                elif not defer_artwork:
+                    t_art = time.perf_counter()
+                    try:
+                        official = await ArtworkService.resolve_official_artwork(
+                            c_title or raw_title,
+                            artist,
+                            webpage_url,
+                            existing_thumb=None,
+                            platform=detected_platform,
+                        )
+                        if official and not is_fallback_artwork(official) and not is_unofficial_video_artwork(official):
+                            thumb = official
+                    except Exception:
+                        pass
+                    artwork_total_ms += (time.perf_counter() - t_art) * 1000.0
 
             if not webpage_url:
                 continue
@@ -780,6 +1273,7 @@ class MusicService:
                 and "youtube.com/watch" not in stream_url
                 and "youtu.be/" not in stream_url
             )
+            now = time.time()
             track = Track(
                 title=raw_title,
                 clean_title=c_title,
@@ -791,31 +1285,64 @@ class MusicService:
                 platform=detected_platform if detected_platform != "auto" else "youtube",
                 requested_by=requester,
                 is_live=is_live,
-                _stream_resolved_at=time.time() if is_direct_stream else 0.0,
+                _stream_resolved_at=now if is_direct_stream else 0.0,
+                _stream_expires_at=extract_url_expiry(stream_url) if is_direct_stream else 0.0,
+                stream_user_agent=sanitize_user_agent(entry.get("http_headers")) if is_direct_stream else None,
+                stream_codec=str(entry.get("acodec") or "") or None if is_direct_stream else None,
             )
+            if is_direct_stream:
+                self._store_cached_stream(track, entry)
+            elif not track.stream_url.startswith("http") or track.stream_url == webpage_url:
+                valid_st = self._get_valid_cached_stream(track)
+                if valid_st:
+                    track.stream_url = valid_st["stream_url"]
+                    track._stream_resolved_at = valid_st["resolved_at"]
+                    track._stream_expires_at = valid_st["expires_at"]
+                    track.stream_user_agent = valid_st.get("user_agent")
+                    track.stream_codec = valid_st.get("acodec") or None
             tracks.append(track)
+            cache_templates.append({
+                "title": track.title,
+                "clean_title": track.clean_title,
+                "author": track.author,
+                "duration": track.duration,
+                "url": track.url,
+                "thumbnail": track.thumbnail,
+                "platform": track.platform,
+                "is_live": track.is_live,
+                "is_radio": track.is_radio,
+            })
+
+        if cache_templates and is_text_or_url:
+            self._search_cache[search_cache_key] = (time.time(), cache_templates)
+            self._trim_cache(self._search_cache, self.MAX_CACHE_ENTRIES)
 
         timing["metadata_total_ms"] = round((time.perf_counter() - t_meta_start) * 1000.0, 1)
         timing["artwork_lookup_ms"] = round(artwork_total_ms, 1)
         timing["metadata_clean_ms"] = round(max(0.0, timing["metadata_total_ms"] - artwork_total_ms), 1)
         timing["search_total_ms"] = round((time.perf_counter() - t_search_start) * 1000.0, 1)
-        timing["extract_flat_mode"] = str(opts.get("extract_flat"))
-        timing["stream_resolved_in_search"] = bool(tracks and tracks[0]._stream_resolved_at > 0)
+        timing["extract_flat_mode"] = str(primary_opts.get("extract_flat"))
+        timing["stream_resolved_in_search"] = bool(tracks and tracks[0]._stream_expires_at > time.time())
         log.info(
-            f"[PlayTiming] step=search query={search_query!r} extract_flat={opts.get('extract_flat')} "
+            f"[PlayTiming] step=search query={search_query!r} profile={primary_key} extract_flat={primary_opts.get('extract_flat')} "
             f"entries={raw_entry_count} ydl_init={timing.get('search_ydl_init_ms', 0.0)}ms "
             f"ydl_extract={timing.get('search_ydl_extract_ms', 0.0)}ms total={timing['search_ydl_total_ms']}ms"
         )
         log.info(
             f"[PlayTiming] step=metadata clean_score={timing['metadata_clean_ms']}ms "
-            f"artwork={timing['artwork_lookup_ms']}ms total={timing['metadata_total_ms']}ms "
+            f"artwork={timing['artwork_lookup_ms']}ms deferred={defer_artwork} total={timing['metadata_total_ms']}ms "
             f"stream_resolved={timing['stream_resolved_in_search']}"
         )
 
         return tracks
 
-    async def refresh_stream_url(self, track: Track, timing: Optional[Dict[str, Any]] = None) -> str:
-        """Resolve a fresh media URL immediately before playback (extractor URLs expire)."""
+    async def refresh_stream_url(
+        self,
+        track: Track,
+        force_refresh: bool = False,
+        timing: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Resolve a fresh media URL with pre-expiry checks (Condition 5) and clean header forwarding."""
         timing = timing if timing is not None else {}
         t_ref_start = time.perf_counter()
 
@@ -824,64 +1351,96 @@ class MusicService:
             timing["stream_url_source"] = "radio_direct"
             return track.stream_url
 
-        # Skip redundant yt-dlp round-trip if stream URL was freshly resolved in this session
+        if force_refresh:
+            self.invalidate_stream_cache(track)
+
+        # 1. Check in-track cached stream URL with strict expiry boundary
+        now = time.time()
         s_url = getattr(track, "stream_url", "") or ""
         if (
-            s_url.startswith("http")
+            not force_refresh
+            and s_url.startswith("http")
             and s_url != track.url
             and "youtube.com/watch" not in s_url
             and "youtu.be/" not in s_url
-            and (time.time() - getattr(track, "_stream_resolved_at", 0.0)) < 120.0
         ):
-            timing["stream_url_ms"] = round((time.perf_counter() - t_ref_start) * 1000.0, 2)
-            timing["stream_url_source"] = "cached_in_track"
-            log.info(f"[PlayTiming] step=stream_url elapsed={timing['stream_url_ms']}ms source=cached_in_track track={track.clean_title!r}")
-            return s_url
+            resolved_at = float(getattr(track, "_stream_resolved_at", 0.0) or 0.0)
+            explicit_exp = float(getattr(track, "_stream_expires_at", 0.0) or 0.0)
+            if explicit_exp > 0.0:
+                effective_exp = explicit_exp
+            elif resolved_at > 0.0:
+                effective_exp = extract_url_expiry(s_url) if ("expire=" in s_url or "/expire/" in s_url) else (resolved_at + 120.0)
+            else:
+                effective_exp = 0.0
+
+            if now < effective_exp:
+                timing["stream_url_ms"] = round((time.perf_counter() - t_ref_start) * 1000.0, 2)
+                timing["stream_url_source"] = "cached_in_track"
+                log.info(f"[PlayTiming] step=stream_url elapsed={timing['stream_url_ms']}ms source=cached_in_track track={track.clean_title!r}")
+                return s_url
+
+        # 2. Check global _stream_cache before launching yt-dlp
+        if not force_refresh:
+            cached = self._get_valid_cached_stream(track)
+            if cached:
+                track.stream_url = cached["stream_url"]
+                track._stream_resolved_at = cached["resolved_at"]
+                track._stream_expires_at = cached["expires_at"]
+                track.stream_user_agent = cached.get("user_agent")
+                track.stream_codec = cached.get("acodec") or None
+                timing["stream_url_ms"] = round((time.perf_counter() - t_ref_start) * 1000.0, 2)
+                timing["stream_url_source"] = "stream_cache_hit"
+                timing["stream_format_id"] = cached.get("format_id")
+                timing["stream_acodec"] = cached.get("acodec")
+                timing["stream_abr"] = cached.get("abr")
+                log.info(
+                    f"[PlayTiming] step=stream_url elapsed={timing['stream_url_ms']}ms "
+                    f"source=stream_cache_hit fmt={cached.get('format_id')} track={track.clean_title!r}"
+                )
+                return track.stream_url
 
         if yt_dlp is None:
             raise RuntimeError("yt-dlp is not installed; run ?fixmusic to repair music dependencies.")
 
         loop = asyncio.get_running_loop()
-        opts = dict(self.ydl_opts)
-        opts["noplaylist"] = True
-        opts["extract_flat"] = False
 
-        # Spotify tracks: resolve stream via authorized audio match using verified title and artist
+        def _do_extract(profile_key: str, extract_opts: Dict[str, Any], target_url: str):
+            t_i = time.perf_counter()
+            ydl = self._get_ydl(profile_key, extract_opts)
+            t_e = time.perf_counter()
+            res = ydl.extract_info(target_url, download=False)
+            timing["stream_ydl_init_ms"] = round((t_e - t_i) * 1000.0, 1)
+            timing["stream_ydl_extract_ms"] = round((time.perf_counter() - t_e) * 1000.0, 1)
+            if res and res.get("entries"):
+                res = next((entry for entry in res["entries"] if entry), None)
+            return res
+
+        # Spotify tracks: fast ytsearch1 with visionos client (~2-3s) -> default fallback -> SC fallback
         if track.platform == "spotify" or "open.spotify.com" in track.url:
             match_query = f"ytsearch1:{track.title} {track.author or ''}".strip()
-            def _extract_spotify_stream():
-                t_i = time.perf_counter()
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    t_e = time.perf_counter()
-                    res = ydl.extract_info(match_query, download=False)
-                    timing["stream_ydl_init_ms"] = round((t_e - t_i) * 1000.0, 1)
-                    timing["stream_ydl_extract_ms"] = round((time.perf_counter() - t_e) * 1000.0, 1)
-                if res and res.get("entries"):
-                    return next((entry for entry in res["entries"] if entry), None)
-                return res
-
             info = None
             try:
-                info = await loop.run_in_executor(None, _extract_spotify_stream)
+                info = await loop.run_in_executor(
+                    self._executor, _do_extract, "stream_visionos", self._stream_primary_opts, match_query
+                )
             except Exception as e:
-                log.warning(f"[Refresh Stream] Spotify primary stream match failed for '{track.title}': {e}")
-                # Fallback to soundcloud search if YouTube match fails
+                log.warning(f"[Refresh Stream] Spotify visionos match failed for '{track.title}': {sanitize_log_text(str(e))}")
                 try:
-                    sc_opts = dict(opts)
-                    sc_opts.pop('extractor_args', None)
-                    with yt_dlp.YoutubeDL(sc_opts) as ydl:
-                        sc_info = ydl.extract_info(f"scsearch1:{track.title} {track.author or ''}".strip(), download=False)
-                    if sc_info and sc_info.get("entries"):
-                        info = next((entry for entry in sc_info["entries"] if entry), None)
+                    info = await loop.run_in_executor(
+                        self._executor, _do_extract, "stream_default", self.ydl_opts, match_query
+                    )
                 except Exception:
-                    pass
+                    try:
+                        info = await loop.run_in_executor(
+                            self._executor, _do_extract, "stream_default", self.ydl_opts, f"scsearch1:{track.title} {track.author or ''}".strip()
+                        )
+                    except Exception:
+                        pass
 
             if not info or not info.get("url"):
                 raise RuntimeError(f"No authorized playback source could be matched for: {track.title} by {track.author}")
 
-            track.stream_url = info["url"]
-            track._stream_resolved_at = time.time()
-            track.is_live = bool(info.get("is_live", track.is_live))
+            self._store_cached_stream(track, info)
             if not track.thumbnail:
                 from services.artwork_service import is_fallback_artwork, is_unofficial_video_artwork
                 cand_thumb = info.get("thumbnail")
@@ -892,6 +1451,7 @@ class MusicService:
             timing["stream_format_id"] = info.get("format_id")
             timing["stream_abr"] = info.get("abr")
             timing["stream_acodec"] = info.get("acodec")
+            timing["stream_asr"] = info.get("asr")
             log.info(
                 f"[PlayTiming] step=stream_url source=spotify_ytsearch1 ydl_init={timing.get('stream_ydl_init_ms', 0.0)}ms "
                 f"ydl_extract={timing.get('stream_ydl_extract_ms', 0.0)}ms elapsed={timing['stream_url_ms']}ms "
@@ -899,80 +1459,49 @@ class MusicService:
             )
             return track.stream_url
 
-        def _do_extract(extract_opts, target_url):
-            t_i = time.perf_counter()
-            with yt_dlp.YoutubeDL(extract_opts) as ydl:
-                t_e = time.perf_counter()
-                res = ydl.extract_info(target_url, download=False)
-                timing["stream_ydl_init_ms"] = round((t_e - t_i) * 1000.0, 1)
-                timing["stream_ydl_extract_ms"] = round((time.perf_counter() - t_e) * 1000.0, 1)
-            if res and res.get("entries"):
-                res = next((entry for entry in res["entries"] if entry), None)
-            return res
-
+        # YouTube / Direct URL: try fast visionos client first (~1.6s), fallback to default yt-dlp
         info = None
+        used_source = "visionos_ytdlp"
         try:
-            info = await loop.run_in_executor(None, _do_extract, opts, track.url)
+            info = await loop.run_in_executor(
+                self._executor, _do_extract, "stream_visionos", self._stream_primary_opts, track.url
+            )
         except Exception as primary_err:
-            log.warning(f"[Refresh Stream] Primary refresh failed on '{track.title}': {primary_err}")
-            # Fallback 1: Broad format and web client
-            fallback_opts = dict(opts)
-            fallback_opts['format'] = 'best/ba/b'
-            fallback_opts.pop('extractor_args', None)
+            log.warning(f"[Refresh Stream] visionos client failed on '{track.title}': {sanitize_log_text(str(primary_err))}")
+            used_source = "default_fallback_ytdlp"
             try:
-                info = await loop.run_in_executor(None, _do_extract, fallback_opts, track.url)
+                info = await loop.run_in_executor(
+                    self._executor, _do_extract, "stream_default", self.ydl_opts, track.url
+                )
             except Exception as fb_err:
-                log.warning(f"[Refresh Stream] Fallback format failed for '{track.title}': {fb_err}")
-                # Fallback 2: Search by title and artist if direct URL failed
+                log.warning(f"[Refresh Stream] Default fallback failed for '{track.title}': {sanitize_log_text(str(fb_err))}")
                 if track.title:
+                    used_source = "title_search_fallback"
                     fallback_query = f"ytsearch1:{track.title} {track.author or ''}".strip()
                     try:
-                        info = await loop.run_in_executor(None, _do_extract, fallback_opts, fallback_query)
+                        info = await loop.run_in_executor(
+                            self._executor, _do_extract, "stream_default", self.ydl_opts, fallback_query
+                        )
                     except Exception:
                         pass
 
         if not info or not info.get("url"):
-            # If all refreshes failed but we already have an existing stream_url, attempt using it
-            if track.stream_url and track.stream_url.startswith("http"):
-                log.warning(f"[Refresh Stream] Using cached stream_url for {track.title}")
+            if not force_refresh and track.stream_url and track.stream_url.startswith("http"):
+                log.warning(f"[Refresh Stream] Using last known stream_url fallback for {track.clean_title!r}")
                 return track.stream_url
             raise RuntimeError("The source did not return a playable audio stream.")
 
-        track.stream_url = info["url"]
-        track._stream_resolved_at = time.time()
-        track.is_live = bool(info.get("is_live", track.is_live))
-        art_ref_ms = 0.0
-        from services.artwork_service import is_fallback_artwork, is_unofficial_video_artwork, ArtworkService
-        if is_fallback_artwork(track.thumbnail) or is_unofficial_video_artwork(track.thumbnail):
-            cand = info.get("thumbnail")
-            if not cand and info.get("thumbnails"):
-                cand = info["thumbnails"][-1].get("url")
-            if cand and not is_fallback_artwork(cand) and not is_unofficial_video_artwork(cand):
-                track.thumbnail = cand
-            elif not track.is_live and not track.is_radio:
-                t_a = time.perf_counter()
-                official = await ArtworkService.resolve_official_artwork(
-                    track.clean_title or track.title,
-                    track.author or "",
-                    track.url or "",
-                    existing_thumb=None,
-                    platform=track.platform or "youtube",
-                )
-                art_ref_ms = (time.perf_counter() - t_a) * 1000.0
-                if official and not is_fallback_artwork(official) and not is_unofficial_video_artwork(official):
-                    track.thumbnail = official
-                elif is_unofficial_video_artwork(track.thumbnail):
-                    track.thumbnail = None
+        self._store_cached_stream(track, info)
         timing["stream_url_ms"] = round((time.perf_counter() - t_ref_start) * 1000.0, 1)
-        timing["stream_url_source"] = "refresh_ytdlp"
-        timing["stream_artwork_ms"] = round(art_ref_ms, 1)
+        timing["stream_url_source"] = used_source
+        timing["stream_artwork_ms"] = 0.0
         timing["stream_format_id"] = info.get("format_id")
         timing["stream_abr"] = info.get("abr")
         timing["stream_acodec"] = info.get("acodec")
         timing["stream_asr"] = info.get("asr")
         log.info(
-            f"[PlayTiming] step=stream_url source=refresh_ytdlp ydl_init={timing.get('stream_ydl_init_ms', 0.0)}ms "
-            f"ydl_extract={timing.get('stream_ydl_extract_ms', 0.0)}ms artwork_fallback={timing['stream_artwork_ms']}ms "
+            f"[PlayTiming] step=stream_url source={used_source} ydl_init={timing.get('stream_ydl_init_ms', 0.0)}ms "
+            f"ydl_extract={timing.get('stream_ydl_extract_ms', 0.0)}ms "
             f"elapsed={timing['stream_url_ms']}ms fmt={info.get('format_id')} codec={info.get('acodec')} "
             f"abr={info.get('abr')} asr={info.get('asr')}"
         )
@@ -987,9 +1516,26 @@ class MusicService:
         on_first_buffered: Optional[Callable[[], None]] = None,
         timing: Optional[Dict[str, Any]] = None,
     ) -> discord.AudioSource:
-        """Constructs an FFmpeg-backed PCMVolumeTransformer with resilient streaming options and memory buffer."""
+        """Constructs an FFmpeg-backed PCMVolumeTransformer with tuned probing, matched UA, and stderr capture."""
         t_create = time.perf_counter()
         ffmpeg_bin = get_ffmpeg_path()
+        is_radio_or_live = bool(track.is_radio or track.is_live or track.platform == "radio")
+
+        # Condition 6: Keep safer 1024k/2s probesize for live/radio (smaller probesize failed WALM 2 HD 320k MP3);
+        # use fast 64k/250ms probing on known finite CDN audio streams!
+        if is_radio_or_live:
+            probesize = "1024k"
+            analyzeduration = "2000000"
+        else:
+            probesize = "64k"
+            analyzeduration = "250000"
+
+        ua = getattr(track, "stream_user_agent", None) or (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        )
+        # Sanitize User-Agent so no quotes/newlines/auth can inject into before_options
+        safe_ua = ua.replace('"', "").replace("'", "").replace("\r", " ").replace("\n", " ").strip()
+
         before_options = (
             "-reconnect 1 "
             "-reconnect_streamed 1 "
@@ -999,21 +1545,28 @@ class MusicService:
             "-reconnect_delay_max 5 "
             "-rw_timeout 15000000 "
             "-thread_queue_size 8192 "
-            "-probesize 1024k "
-            "-analyzeduration 2000000 "
-            '-user_agent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36" '
+            f"-probesize {probesize} "
+            f"-analyzeduration {analyzeduration} "
+            f'-user_agent "{safe_ua}" '
             "-nostdin"
         )
         if seek_seconds and seek_seconds > 0 and not track.is_radio and not track.is_live:
             before_options = f"-ss {float(seek_seconds):.2f} " + before_options
         options = "-vn -ar 48000 -ac 2 -nostats -loglevel error"
 
+        stderr_file = None
+        try:
+            stderr_file = tempfile.TemporaryFile(mode="w+b")
+        except Exception:
+            stderr_file = None
+
         t_ff = time.perf_counter()
         pcm = discord.FFmpegPCMAudio(
             track.stream_url,
             executable=ffmpeg_bin,
             before_options=before_options,
-            options=options
+            options=options,
+            stderr=stderr_file,
         )
         ffmpeg_spawn_ms = (time.perf_counter() - t_ff) * 1000.0
         vol_normalized = max(0.01, min(2.0, volume / 100.0))
@@ -1023,15 +1576,73 @@ class MusicService:
             buffer_size=150,
             on_first_frame=on_first_frame,
             on_first_buffered=on_first_buffered,
+            stderr_file=stderr_file,
         )
+        buffered._timing = timing
         if timing is not None:
             timing["ffmpeg_spawn_ms"] = round(ffmpeg_spawn_ms, 1)
             timing["audio_source_created_at"] = t_create
+            timing["probesize"] = probesize
+            timing["analyzeduration"] = analyzeduration
         log.info(
             f"[PlayTiming] step=ffmpeg_spawn elapsed={ffmpeg_spawn_ms:.1f}ms "
-            f"probesize=1024k analyzeduration=2000000 vol={volume}% track={track.clean_title!r}"
+            f"probesize={probesize} analyzeduration={analyzeduration} vol={volume}% track={track.clean_title!r}"
         )
         return buffered
+
+    async def create_verified_audio_source(
+        self,
+        track: Track,
+        volume: int = 100,
+        seek_seconds: float = 0.0,
+        on_first_frame: Optional[Callable[[], None]] = None,
+        on_first_buffered: Optional[Callable[[], None]] = None,
+        timing: Optional[Dict[str, Any]] = None,
+        max_retries: int = 2,
+    ) -> discord.AudioSource:
+        """
+        Creates a BufferedAudioSource and waits briefly for frame #1 or early FFmpeg HTTP 403/EOF.
+        On transient YouTube googlevideo 403, invalidates cache, refreshes a fresh URL, and retries before vc.play().
+        """
+        is_radio_or_live = bool(track.is_radio or track.is_live or track.platform == "radio")
+        effective_retries = 0 if is_radio_or_live else max(0, int(max_retries))
+        ready_timeout = 0.25 if is_radio_or_live else 0.45
+
+        for attempt in range(effective_retries + 1):
+            src = self.create_audio_source(
+                track,
+                volume=volume,
+                seek_seconds=seek_seconds,
+                on_first_frame=on_first_frame,
+                on_first_buffered=on_first_buffered,
+                timing=timing,
+            )
+            ready = await asyncio.to_thread(src.wait_until_ready, ready_timeout)
+            if ready:
+                return src
+
+            err_reason = src.stderr_summary[:140] if src.stderr_summary else (
+                "HTTP 403/410 Forbidden" if src.is_http_403 else "early EOF before audio"
+            )
+            is_403 = bool(src.is_http_403)
+            src.cleanup()
+
+            if attempt < effective_retries:
+                log.warning(
+                    f"[AudioVerify] Pre-play failure ({'403' if is_403 else 'EOF'}) on '{track.clean_title}'; "
+                    f"invalidating cache & retrying ({attempt + 1}/{effective_retries})"
+                )
+                self.invalidate_stream_cache(track)
+                if timing is not None:
+                    timing["preplay_403_retries"] = int(timing.get("preplay_403_retries", 0)) + 1
+                await self.refresh_stream_url(track, force_refresh=True, timing=timing)
+                continue
+
+            if not is_radio_or_live:
+                self.invalidate_stream_cache(track)
+            raise RuntimeError(f"Audio stream could not open ({sanitize_log_text(err_reason)})")
+
+        raise RuntimeError("Audio stream verification failed unexpectedly.")
 
     async def start_radio_station(
         self,
