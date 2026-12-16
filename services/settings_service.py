@@ -29,7 +29,8 @@ class SettingsService:
             "music_channel_id", "dj_role_id", "default_voice_channel_id",
             "max_volume", "autoplay_enabled", "is_247",
             "announcements_enabled", "playback_notifications",
-            "server_language", "preferred_radio_country", "audia_genre", "audia_mood"
+            "server_language", "preferred_radio_country", "audia_genre", "audia_mood",
+            "active_filter", "active_filter_params",
         ]
         if key not in allowed_keys:
             raise ValueError(f"Invalid setting key: {key}")

@@ -426,6 +426,8 @@ class DashboardWebSocketManager:
             "audio_started": bool(getattr(queue.active_audio_source, "audio_started", True)),
             "duration": current.duration if current else 0,
             "volume": queue.volume,
+            "active_filter": getattr(queue, "active_filter_id", "off"),
+            "active_speed": queue.get_effective_speed() if hasattr(queue, "get_effective_speed") else 1.0,
             "repeat_mode": queue.repeat_mode,
             "autoplay": queue.autoplay,
             "is_247": queue.is_247,

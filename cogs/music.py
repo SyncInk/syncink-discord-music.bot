@@ -26,6 +26,15 @@ from services.radio_service import (
     get_country_flag,
 )
 from services.autoplay_service import AutoPlayService, normalize_title
+from services.filter_config import (
+    CUSTOM_FILTER_LIMITS,
+    FILTER_PRESETS,
+    build_filter_graph,
+    get_preset_display_name,
+    normalize_custom_params,
+    resolve_preset_id,
+)
+from services.filter_service import FilterService
 from utils.emojis import Emojis, EmojiPartials, format_discord_emojis
 from utils.logger import log
 
@@ -306,6 +315,11 @@ class MusicPlayerLayoutView(discord.ui.LayoutView):
         else:
             req_id = current.requested_by.id if (current.requested_by and hasattr(current.requested_by, "id")) else 1520522990280769727
             footer_text = f"-# {Emojis.MEMBER} Track requested by <@{req_id}>"
+
+        active_fid = getattr(self.queue, "active_filter_id", "off") or "off"
+        if active_fid != "off":
+            f_label = get_preset_display_name(active_fid, getattr(self.queue, "active_filter_params", None))
+            footer_text += f" • Filter: `{f_label}`"
 
         footer = discord.ui.TextDisplay(footer_text)
         items.append(footer)
@@ -595,6 +609,10 @@ class NowPlayingLayoutView(discord.ui.LayoutView):
         info_lines = [self.queue.get_progress_bar()]
 
         extra = [f"Volume: `{self.queue.volume}%`", f"Repeat: `{self.queue.repeat_mode.upper()}`"]
+        active_fid = getattr(self.queue, "active_filter_id", "off") or "off"
+        if active_fid != "off":
+            f_label = get_preset_display_name(active_fid, getattr(self.queue, "active_filter_params", None))
+            extra.append(f"Filter: `{f_label}`")
         if current.is_radio or current.platform == "radio":
             if self.queue.active_radio_station:
                 station_info = RADIO_STATIONS.get(self.queue.active_radio_station)
@@ -2052,12 +2070,149 @@ class AutoPlayControlCenterView(discord.ui.View):
         )
         await interaction.response.send_message(embed=p_embed, ephemeral=True)
 
+class FilterMenuView(discord.ui.View):
+    """Interactive Discord UI menu for selecting audio filters and saved custom presets."""
+
+    def __init__(
+        self,
+        music_cog: 'Music',
+        guild_id: int,
+        user_id: int,
+        active_filter_id: str = "off",
+        saved_presets: Optional[list] = None,
+    ):
+        super().__init__(timeout=180.0)
+        self.music_cog = music_cog
+        self.guild_id = guild_id
+        self.user_id = user_id
+        self.active_filter_id = active_filter_id or "off"
+        self.saved_presets = saved_presets or []
+
+        preset_options = []
+        for fid, preset in list(FILTER_PRESETS.items())[:25]:
+            hp_badge = " (Best with headphones)" if preset.headphones_recommended else ""
+            label = f"{preset.name}{hp_badge}"[:100]
+            desc = preset.description[:100]
+            preset_options.append(
+                discord.SelectOption(
+                    label=label,
+                    value=fid,
+                    description=desc,
+                    emoji=preset.emoji,
+                    default=(fid == self.active_filter_id),
+                )
+            )
+        self.preset_select = discord.ui.Select(
+            placeholder="Select an audio filter preset...",
+            min_values=1,
+            max_values=1,
+            options=preset_options,
+            row=0,
+        )
+        self.preset_select.callback = self.on_preset_select
+        self.add_item(self.preset_select)
+
+        if self.saved_presets:
+            custom_options = []
+            for p in self.saved_presets[:25]:
+                pname = p["preset_name"]
+                custom_options.append(
+                    discord.SelectOption(
+                        label=pname[:100],
+                        value=pname[:100],
+                        description=get_preset_display_name("custom", p["params"])[:100],
+                        emoji="🎛️",
+                    )
+                )
+            self.custom_select = discord.ui.Select(
+                placeholder="Or load one of your saved custom presets...",
+                min_values=1,
+                max_values=1,
+                options=custom_options,
+                row=1,
+            )
+            self.custom_select.callback = self.on_custom_select
+            self.add_item(self.custom_select)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        queue = self.music_cog.service.get_queue(interaction.guild_id) if interaction.guild_id else None
+        allowed, dj_role_id = await self.music_cog._has_dj_permission(interaction.guild, interaction.user, queue)
+        if not allowed:
+            embed = make_error_embed(
+                description=f"Audio filters require the <@&{dj_role_id}> DJ role (or Server Manager permissions / solo listener).",
+                is_warning=True,
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return False
+        return True
+
+    async def on_preset_select(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        fid = self.preset_select.values[0]
+        res = await self.music_cog.apply_filter_for_guild(interaction.guild_id, fid, None)
+        embed = self.music_cog._build_filter_status_embed(interaction.guild_id, res)
+        for opt in self.preset_select.options:
+            opt.default = (opt.value == fid)
+        try:
+            await interaction.message.edit(embed=embed, view=self)
+        except Exception:
+            pass
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    async def on_custom_select(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        pname = self.custom_select.values[0]
+        saved = await FilterService.get_user_preset(interaction.user.id, pname)
+        if not saved:
+            await interaction.followup.send(
+                embed=make_error_embed(description=f"Preset `{pname}` no longer exists.", is_warning=True),
+                ephemeral=True,
+            )
+            return
+        res = await self.music_cog.apply_filter_for_guild(interaction.guild_id, "custom", saved["params"])
+        embed = self.music_cog._build_filter_status_embed(interaction.guild_id, res, preset_label=saved["preset_name"])
+        for opt in self.preset_select.options:
+            opt.default = False
+        try:
+            await interaction.message.edit(embed=embed, view=self)
+        except Exception:
+            pass
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="Off (Clean Default)", style=discord.ButtonStyle.secondary, emoji="✨", row=2)
+    async def btn_off(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer(ephemeral=True)
+        res = await self.music_cog.apply_filter_for_guild(interaction.guild_id, "off", None)
+        embed = self.music_cog._build_filter_status_embed(interaction.guild_id, res)
+        for opt in self.preset_select.options:
+            opt.default = (opt.value == "off")
+        try:
+            await interaction.message.edit(embed=embed, view=self)
+        except Exception:
+            pass
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="Mobile Clarity", style=discord.ButtonStyle.primary, emoji="📱", row=2)
+    async def btn_mobile(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer(ephemeral=True)
+        res = await self.music_cog.apply_filter_for_guild(interaction.guild_id, "mobile_clarity", None)
+        embed = self.music_cog._build_filter_status_embed(interaction.guild_id, res)
+        for opt in self.preset_select.options:
+            opt.default = (opt.value == "mobile_clarity")
+        try:
+            await interaction.message.edit(embed=embed, view=self)
+        except Exception:
+            pass
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+
 class Music(commands.Cog):
     """High-fidelity Discord Radio & Music Playback System."""
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.service = MusicService.get_instance()
+        self._saved_session_audio: Dict[int, Dict[str, Any]] = {}
 
     def notify_dashboard(self, guild_id: int):
         """Dispatches immediate real-time playback update to connected web dashboard clients."""
@@ -2344,6 +2499,11 @@ class Music(commands.Cog):
             if member.id == self.bot.user.id:
                 if before.channel and not after.channel:
                     queue = self.service.get_queue(member.guild.id)
+                    self._saved_session_audio[member.guild.id] = {
+                        "volume": queue.volume,
+                        "filter_id": queue.active_filter_id,
+                        "filter_params": dict(queue.active_filter_params or {}),
+                    }
                     queue.cancel_inactivity()
                     self.service.remove_queue(member.guild.id)
                 elif after.channel and before.channel != after.channel:
@@ -2473,6 +2633,13 @@ class Music(commands.Cog):
         )
 
         queue = self.service.get_queue(interaction.guild_id)
+        if vc_mode == "fresh_connect" and interaction.guild_id in self._saved_session_audio:
+            saved_audio = self._saved_session_audio.pop(interaction.guild_id, None) or {}
+            if queue.current_track is None and saved_audio:
+                queue.volume = int(saved_audio.get("volume", queue.volume))
+                queue.active_filter_id = saved_audio.get("filter_id", queue.active_filter_id)
+                queue.active_filter_params = dict(saved_audio.get("filter_params") or {})
+                queue.filter_loaded = True
         queue.voice_client = vc
         if not queue.text_channel and interaction.channel:
             queue.text_channel = interaction.channel
@@ -2738,8 +2905,21 @@ class Music(commands.Cog):
             if queue.playback_token != expected_token or queue.manual_skip:
                 return
             queue.playback_token += 1
+        if queue.voice_client and hasattr(queue.voice_client, "is_connected") and not queue.voice_client.is_connected():
+            prev_ch = getattr(queue.voice_client, "channel", None)
+            if prev_ch and hasattr(prev_ch, "connect"):
+                try:
+                    queue.voice_client = await prev_ch.connect(self_deaf=True, timeout=15.0, reconnect=True)
+                except Exception as rec_err:
+                    log.debug(f"[Retry Reconnect] {sanitize_log_text(str(rec_err))}")
         self.service.invalidate_stream_cache(track)
-        ok = await self.play_track(queue, track, start_position=start_position, retry_count=1)
+        ok = await self.play_track(
+            queue,
+            track,
+            start_position=start_position,
+            retry_count=1,
+            skip_history_log=(start_position > 0.0),
+        )
         if ok and queue.now_playing_message:
             try:
                 await queue.now_playing_message.edit(view=MusicPlayerLayoutView(self, queue))
@@ -2830,6 +3010,7 @@ class Music(commands.Cog):
         track: Track,
         start_position: float = 0.0,
         retry_count: int = 0,
+        skip_history_log: bool = False,
     ) -> bool:
         t_play_start = time.perf_counter()
         timing = getattr(queue, "_play_timing", None)
@@ -2844,8 +3025,28 @@ class Music(commands.Cog):
         queue.start_time = 0.0
         queue.paused_at = None
         queue.total_paused_duration = 0.0
-        queue.seek_offset = max(0.0, float(start_position or 0.0))
+        queue.seek_offset = 0.0 if (track.is_radio or track.is_live) else max(0.0, float(start_position or 0.0))
         queue.active_audio_source = None
+
+        # Ensure per-guild filter state is restored once on new queue instances (Condition 2 persistence)
+        if not getattr(queue, "filter_loaded", False):
+            try:
+                saved_fid, saved_params = await FilterService.get_guild_filter(queue.guild_id)
+                if getattr(queue, "active_filter_id", "off") == "off" and saved_fid != "off":
+                    queue.active_filter_id = saved_fid
+                    queue.active_filter_params = saved_params
+            except Exception:
+                pass
+            queue.filter_loaded = True
+
+        active_fid = getattr(queue, "active_filter_id", "off") or "off"
+        active_fparams = getattr(queue, "active_filter_params", None)
+        _, eff_speed, _ = build_filter_graph(
+            active_fid,
+            active_fparams,
+            is_live_radio=bool(track.is_radio or track.is_live),
+        )
+        queue.active_speed = eff_speed
 
         if not track.is_radio:
             queue.active_radio_station = None
@@ -2917,6 +3118,8 @@ class Music(commands.Cog):
                 on_first_buffered=_on_first_buffered,
                 timing=timing,
                 max_retries=2 if not track.is_radio else 0,
+                filter_id=active_fid,
+                custom_filter_params=active_fparams,
             )
             queue.active_audio_source = audio_source
         except Exception as src_err:
@@ -2946,6 +3149,11 @@ class Music(commands.Cog):
 
         def _after_playback(error):
             src_ref = audio_source
+            src_speed = float(getattr(src_ref, "effective_speed", queue.get_effective_speed()) or 1.0)
+            src_elapsed = float(getattr(src_ref, "elapsed_audio_seconds", 0.0) or 0.0)
+            resume_pos = 0.0 if (track.is_radio or track.is_live) else max(
+                0.0, float(queue.seek_offset or 0.0) + src_elapsed * src_speed
+            )
             if queue.playback_token == playback_token:
                 queue.active_audio_source = None
             if error:
@@ -2968,7 +3176,7 @@ class Music(commands.Cog):
                     f"frames={getattr(src_ref, 'real_frames_read', 0)}); retrying once with fresh URL for {track.clean_title!r}"
                 )
                 asyncio.run_coroutine_threadsafe(
-                    self._retry_track_fresh_url(queue, track, playback_token, start_position=queue.seek_offset),
+                    self._retry_track_fresh_url(queue, track, playback_token, start_position=resume_pos),
                     self.bot.loop,
                 )
                 return
@@ -2986,7 +3194,29 @@ class Music(commands.Cog):
                         if not queue.voice_client.is_playing() and not queue.voice_client.is_paused():
                             break
                         await asyncio.sleep(0.01)
-                queue.voice_client.play(audio_source, after=_after_playback)
+
+                # Configure highest Opus bitrate allowed by the Discord voice channel (up to 384 kbps)
+                ch_kbps = 128
+                try:
+                    ch_obj = getattr(queue.voice_client, "channel", None)
+                    raw_br = int(getattr(ch_obj, "bitrate", 0) or 0)
+                    if raw_br > 0:
+                        ch_kbps = max(64, min(384, raw_br // 1000))
+                except Exception:
+                    ch_kbps = 128
+                try:
+                    queue.voice_client.play(
+                        audio_source,
+                        after=_after_playback,
+                        application="audio",
+                        bitrate=ch_kbps,
+                        fec=True,
+                        expected_packet_loss=0.05,
+                        bandwidth="full",
+                        signal_type="music",
+                    )
+                except TypeError:
+                    queue.voice_client.play(audio_source, after=_after_playback)
                 if not hasattr(audio_source, "real_frames_read") and queue.start_time == 0.0:
                     queue.start_time = time.time()
                 queue.cancel_inactivity()
@@ -2998,8 +3228,8 @@ class Music(commands.Cog):
                 except Exception:
                     pass
 
-                # Log play to dashboard analytics & history (skip duplicate entries when seeking)
-                if queue.seek_offset <= 0.0:
+                # Log play to dashboard analytics & history (skip duplicate entries when seeking or switching filters)
+                if queue.seek_offset <= 0.0 and not skip_history_log:
                     try:
                         user_id = track.requested_by.id if track.requested_by and hasattr(track.requested_by, "id") else 0
                         if user_id == 0 and queue.voice_client and queue.voice_client.channel:
@@ -3541,6 +3771,13 @@ class Music(commands.Cog):
         if not vc:
             return
         queue = self.service.get_queue(interaction.guild_id)
+        if vc_mode == "fresh_connect" and interaction.guild_id in self._saved_session_audio:
+            saved_audio = self._saved_session_audio.pop(interaction.guild_id, None) or {}
+            if queue.current_track is None and saved_audio:
+                queue.volume = int(saved_audio.get("volume", queue.volume))
+                queue.active_filter_id = saved_audio.get("filter_id", queue.active_filter_id)
+                queue.active_filter_params = dict(saved_audio.get("filter_params") or {})
+                queue.filter_loaded = True
         queue.voice_client = vc
         dedicated = await self.get_dedicated_text_channel(interaction.guild)
         queue.text_channel = dedicated or interaction.channel
@@ -4162,6 +4399,13 @@ class Music(commands.Cog):
             return
 
         queue = self.service.get_queue(interaction.guild_id)
+        if vc_mode == "fresh_connect" and interaction.guild_id in self._saved_session_audio:
+            saved_audio = self._saved_session_audio.pop(interaction.guild_id, None) or {}
+            if queue.current_track is None and saved_audio:
+                queue.volume = int(saved_audio.get("volume", queue.volume))
+                queue.active_filter_id = saved_audio.get("filter_id", queue.active_filter_id)
+                queue.active_filter_params = dict(saved_audio.get("filter_params") or {})
+                queue.filter_loaded = True
         queue.voice_client = vc
         dedicated = await self.get_dedicated_text_channel(interaction.guild)
         queue.text_channel = dedicated or interaction.channel
@@ -4417,6 +4661,7 @@ class Music(commands.Cog):
                         pass
                 curr = getattr(curr, "original", None) or getattr(curr, "_source", None) or getattr(curr, "source", None)
         self.notify_dashboard(interaction.guild_id)
+        self.notify_dashboard(ctx.guild.id)
         embed = make_success_embed(f"### {Emojis.VOLUME} Volume adjusted to **{val}%**.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -4990,6 +5235,7 @@ class Music(commands.Cog):
                     except Exception:
                         pass
                 curr = getattr(curr, "original", None) or getattr(curr, "_source", None) or getattr(curr, "source", None)
+        self.notify_dashboard(ctx.guild.id)
         embed = make_success_embed(f"### {Emojis.VOLUME} Volume adjusted to **{val}%**.")
         await ctx.send(embed=embed, delete_after=10)
         if ctx.message:
@@ -5081,6 +5327,487 @@ class Music(commands.Cog):
         )
         view.add_item(btn)
         await ctx.send(embed=embed, view=view)
+
+    async def _has_dj_permission(
+        self,
+        guild: Optional[discord.Guild],
+        member: Any,
+        queue: Optional[GuildMusicQueue] = None,
+    ) -> tuple[bool, Optional[int]]:
+        """Enforces configured server DJ role for audio filters if one exists."""
+        if not guild:
+            return True, None
+        try:
+            from services.settings_service import SettingsService
+            settings = await SettingsService.get_guild_settings(guild.id)
+            dj_role_id = settings.get("dj_role_id")
+        except Exception:
+            dj_role_id = None
+
+        if not dj_role_id:
+            return True, None
+        try:
+            dj_role_id = int(dj_role_id)
+        except (TypeError, ValueError):
+            return True, None
+
+        if not guild.get_role(dj_role_id):
+            return True, None
+
+        if member and getattr(member, "id", None) == getattr(guild, "owner_id", None):
+            return True, None
+
+        perms = getattr(member, "guild_permissions", None)
+        if perms and (getattr(perms, "administrator", False) or getattr(perms, "manage_guild", False)):
+            return True, None
+
+        roles = getattr(member, "roles", None) or []
+        if any(getattr(r, "id", None) == dj_role_id for r in roles):
+            return True, None
+
+        # Allow lone listener in VC to tweak their own playback freely
+        vc = getattr(queue, "voice_client", None) if queue else getattr(guild, "voice_client", None)
+        ch = getattr(vc, "channel", None) if vc else None
+        if ch and hasattr(ch, "members"):
+            humans = [m for m in ch.members if not getattr(m, "bot", False)]
+            if len(humans) == 1 and getattr(humans[0], "id", None) == getattr(member, "id", None):
+                return True, None
+
+        return False, dj_role_id
+
+    async def apply_filter_for_guild(
+        self,
+        guild_id: int,
+        filter_id: str,
+        custom_params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Applies an audio filter preset (or clean 'off' / 'custom') for a server,
+        preserving queue and speed-scaled song position across switches with minimal gap.
+        """
+        queue = self.service.get_queue(guild_id)
+        current = queue.current_track
+        is_live = bool(current and (getattr(current, "is_radio", False) or getattr(current, "is_live", False)))
+
+        # Capture exact song timeline position BEFORE updating active_speed (Condition 3)
+        song_pos = 0.0
+        if current and not is_live:
+            song_pos = max(0.0, float(queue.get_playback_time_exact()))
+            if getattr(current, "duration", None) and current.duration > 2:
+                song_pos = min(float(current.duration) - 1.0, song_pos)
+
+        fid, norm_params = await FilterService.set_guild_filter(guild_id, filter_id, custom_params)
+        queue.active_filter_id = fid
+        queue.active_filter_params = norm_params
+        queue.filter_loaded = True
+
+        _, eff_speed, meta = build_filter_graph(fid, norm_params, is_live_radio=is_live)
+        queue.active_speed = eff_speed
+
+        vc = queue.voice_client
+        switched_live = False
+        if current and vc and vc.is_connected() and (vc.is_playing() or vc.is_paused()):
+            was_paused = vc.is_paused()
+            switched_live = await self.play_track(
+                queue,
+                current,
+                start_position=0.0 if is_live else song_pos,
+                skip_history_log=True,
+            )
+            if switched_live and was_paused and queue.voice_client and queue.voice_client.is_playing():
+                try:
+                    queue.voice_client.pause()
+                    queue.paused_at = time.time()
+                except Exception:
+                    pass
+            if switched_live and queue.now_playing_message:
+                try:
+                    await queue.now_playing_message.edit(view=MusicPlayerLayoutView(self, queue))
+                except Exception:
+                    pass
+
+        self.notify_dashboard(guild_id)
+        return {
+            "filter_id": fid,
+            "name": meta["name"],
+            "speed": eff_speed,
+            "position": song_pos,
+            "switched_live": switched_live,
+            "headphones_recommended": bool(meta.get("headphones_recommended")),
+            "speed_disabled_for_live": bool(meta.get("speed_disabled_for_live")),
+        }
+
+    def _build_filter_status_embed(
+        self,
+        guild_id: int,
+        res: Dict[str, Any],
+        preset_label: Optional[str] = None,
+    ) -> discord.Embed:
+        fid = res.get("filter_id", "off")
+        name = preset_label or res.get("name", "Off (Clean Default)")
+        if fid == "off":
+            desc = (
+                f"### ✨ Audio Filter: **Off (Clean Default)**\n"
+                f"{Emojis.S_ARROW} Clean bit-transparent 48 kHz streaming with post-gain clipping protection."
+            )
+        else:
+            preset = FILTER_PRESETS.get(fid)
+            badge = " 🎧 *(Best with headphones)*" if res.get("headphones_recommended") else ""
+            lines = [f"### 🎛️ Audio Filter Active: **{name}**{badge}"]
+            if preset:
+                lines.append(f"{Emojis.S_ARROW} {preset.description}")
+            lines.append(f"{Emojis.S_ARROW} **Playback Speed:** `{res.get('speed', 1.0):.2f}x`")
+            if res.get("switched_live"):
+                pos_s = float(res.get("position") or 0.0)
+                if pos_s > 0:
+                    lines.append(f"{Emojis.S_ARROW} Seamlessly switched at `{format_duration(int(pos_s))}` without dropping the queue.")
+                else:
+                    lines.append(f"{Emojis.S_ARROW} Applied smoothly to live playback.")
+            if res.get("speed_disabled_for_live"):
+                lines.append("-# 📻 Live radio stream detected: speed/pitch transforms locked at `1.0x` to prevent buffering.")
+            desc = "\n".join(lines)
+        return make_success_embed(desc)
+
+    filter_group = app_commands.Group(
+        name="filter",
+        description="Apply studio audio filters, Mobile Clarity, or custom EQ/tempo presets.",
+    )
+
+    @filter_group.command(name="set", description="Open the interactive filter menu or apply a named/saved filter.")
+    @app_commands.describe(preset="Filter preset name (omit to open the interactive dropdown menu)")
+    async def slash_filter_set(self, interaction: discord.Interaction, preset: Optional[str] = None):
+        queue = self.service.get_queue(interaction.guild_id)
+        allowed, dj_role_id = await self._has_dj_permission(interaction.guild, interaction.user, queue)
+        if not allowed:
+            await interaction.response.send_message(
+                embed=make_error_embed(
+                    description=f"This server requires the <@&{dj_role_id}> DJ role (or Server Manager permissions / solo listener) to change filters.",
+                    is_warning=True,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if not getattr(queue, "filter_loaded", False):
+            fid_db, fparams_db = await FilterService.get_guild_filter(interaction.guild_id)
+            queue.active_filter_id = fid_db
+            queue.active_filter_params = fparams_db
+            queue.filter_loaded = True
+
+        if not preset:
+            saved = await FilterService.list_user_presets(interaction.user.id)
+            cur_name = get_preset_display_name(queue.active_filter_id, queue.active_filter_params, include_headphone_tag=True)
+            embed = discord.Embed(
+                title="🎛️ SyncInk Audio Filter Studio",
+                description=format_discord_emojis(
+                    f"{Emojis.S_ARROW} **Active Filter:** `{cur_name}`\n"
+                    f"{Emojis.S_ARROW} Choose a studio preset below or run `/filter custom` to dial your own sound.\n"
+                    "-# 🎧 Spatial 8D and wide soundstage filters are marked **Best with headphones**. Use **Mobile Clarity** for phone speakers."
+                ),
+                color=BRAND_COLOR,
+            )
+            view = FilterMenuView(self, interaction.guild_id, interaction.user.id, queue.active_filter_id, saved)
+            await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        raw_p = preset.strip()
+        if raw_p.lower().startswith("user:"):
+            uname = raw_p[5:].strip()
+            saved = await FilterService.get_user_preset(interaction.user.id, uname)
+            if not saved:
+                await interaction.followup.send(
+                    embed=make_error_embed(description=f"Saved preset `{uname}` not found.", is_warning=True),
+                    ephemeral=True,
+                )
+                return
+            res = await self.apply_filter_for_guild(interaction.guild_id, "custom", saved["params"])
+            await interaction.followup.send(
+                embed=self._build_filter_status_embed(interaction.guild_id, res, preset_label=saved["preset_name"]),
+                ephemeral=True,
+            )
+            return
+
+        resolved_id = resolve_preset_id(raw_p)
+        if not resolved_id or resolved_id == "custom":
+            saved = await FilterService.get_user_preset(interaction.user.id, raw_p)
+            if saved:
+                res = await self.apply_filter_for_guild(interaction.guild_id, "custom", saved["params"])
+                await interaction.followup.send(
+                    embed=self._build_filter_status_embed(interaction.guild_id, res, preset_label=saved["preset_name"]),
+                    ephemeral=True,
+                )
+                return
+            await interaction.followup.send(
+                embed=make_error_embed(
+                    description=f"Unknown filter `{preset}`.",
+                    details="Run `/filter set` with no arguments to pick from the menu.",
+                    is_warning=True,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        res = await self.apply_filter_for_guild(interaction.guild_id, resolved_id, None)
+        await interaction.followup.send(embed=self._build_filter_status_embed(interaction.guild_id, res), ephemeral=True)
+
+    @slash_filter_set.autocomplete("preset")
+    async def filter_set_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        q = (current or "").strip().lower()
+        choices: list[app_commands.Choice[str]] = []
+        for fid, p in FILTER_PRESETS.items():
+            label = get_preset_display_name(fid, include_headphone_tag=True)
+            if not q or q in label.lower() or q in fid or any(q in a for a in p.aliases):
+                choices.append(app_commands.Choice(name=f"{p.emoji} {label}"[:100], value=fid))
+        try:
+            saved = await FilterService.list_user_presets(interaction.user.id)
+            for sp in saved:
+                pname = sp["preset_name"]
+                if not q or q in pname.lower():
+                    choices.append(app_commands.Choice(name=f"🎛️ [Saved] {pname}"[:100], value=f"user:{pname}"[:100]))
+        except Exception:
+            pass
+        return choices[:25]
+
+    @filter_group.command(name="off", description="Turn off audio filters and restore natural Clean Default playback.")
+    async def slash_filter_off(self, interaction: discord.Interaction):
+        queue = self.service.get_queue(interaction.guild_id)
+        allowed, dj_role_id = await self._has_dj_permission(interaction.guild, interaction.user, queue)
+        if not allowed:
+            await interaction.response.send_message(
+                embed=make_error_embed(description=f"DJ role <@&{dj_role_id}> required to change audio filters.", is_warning=True),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        res = await self.apply_filter_for_guild(interaction.guild_id, "off", None)
+        await interaction.followup.send(embed=self._build_filter_status_embed(interaction.guild_id, res), ephemeral=True)
+
+    @filter_group.command(name="custom", description="Customize EQ, speed, pitch, 8D rotation, reverb, and stereo width.")
+    @app_commands.describe(
+        bass="Low-end EQ gain in dB (-12 to +12)",
+        mid="Midrange vocal EQ gain in dB (-12 to +12)",
+        treble="High-frequency EQ gain in dB (-12 to +12)",
+        speed="Playback tempo multiplier (0.75 to 1.40)",
+        pitch="Pitch multiplier (0.75 to 1.35)",
+        rotation="8D stereo rotation intensity (0.0 = off to 1.0 = full)",
+        reverb="Real acoustic echo/reverb wet amount (0.0 = off to 1.0 = lush)",
+        width="Stereo width (-1.0 = narrow/mono, 0.0 = natural, +1.0 = wide)",
+        save_as="Optional name to save these custom settings as a personal preset",
+    )
+    async def slash_filter_custom(
+        self,
+        interaction: discord.Interaction,
+        bass: Optional[app_commands.Range[float, -12.0, 12.0]] = None,
+        mid: Optional[app_commands.Range[float, -12.0, 12.0]] = None,
+        treble: Optional[app_commands.Range[float, -12.0, 12.0]] = None,
+        speed: Optional[app_commands.Range[float, 0.75, 1.40]] = None,
+        pitch: Optional[app_commands.Range[float, 0.75, 1.35]] = None,
+        rotation: Optional[app_commands.Range[float, 0.0, 1.0]] = None,
+        reverb: Optional[app_commands.Range[float, 0.0, 1.0]] = None,
+        width: Optional[app_commands.Range[float, -1.0, 1.0]] = None,
+        save_as: Optional[str] = None,
+    ):
+        queue = self.service.get_queue(interaction.guild_id)
+        allowed, dj_role_id = await self._has_dj_permission(interaction.guild, interaction.user, queue)
+        if not allowed:
+            await interaction.response.send_message(
+                embed=make_error_embed(description=f"DJ role <@&{dj_role_id}> required to customize audio filters.", is_warning=True),
+                ephemeral=True,
+            )
+            return
+
+        provided = {
+            "bass": bass,
+            "mid": mid,
+            "treble": treble,
+            "speed": speed,
+            "pitch": pitch,
+            "rotation": rotation,
+            "reverb": reverb,
+            "width": width,
+        }
+        has_any = any(v is not None for v in provided.values())
+        if not has_any and not save_as:
+            cur_p = normalize_custom_params(queue.active_filter_params if queue.active_filter_id == "custom" else {})
+            embed = discord.Embed(
+                title="🎛️ Custom Audio Filter Parameters",
+                description=(
+                    "Pass one or more sliders to `/filter custom`, e.g. `/filter custom bass:4 reverb:0.35`:\n"
+                    f"• `bass` (`-12..+12` dB): `{cur_p['bass']}`\n"
+                    f"• `mid` (`-12..+12` dB): `{cur_p['mid']}`\n"
+                    f"• `treble` (`-12..+12` dB): `{cur_p['treble']}`\n"
+                    f"• `speed` (`0.75..1.40`): `{cur_p['speed']}`\n"
+                    f"• `pitch` (`0.75..1.35`): `{cur_p['pitch']}`\n"
+                    f"• `rotation` (`0.0..1.0`): `{cur_p['rotation']}`\n"
+                    f"• `reverb` (`0.0..1.0`): `{cur_p['reverb']}`\n"
+                    f"• `width` (`-1.0..+1.0`): `{cur_p['width']}`\n\n"
+                    "Use `/filter save`, `/filter load`, and `/filter delete` to manage personal presets."
+                ),
+                color=BRAND_COLOR,
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        base_params = dict(queue.active_filter_params) if queue.active_filter_id == "custom" else {}
+        for k, v in provided.items():
+            if v is not None:
+                base_params[k] = float(v)
+        norm_params = normalize_custom_params(base_params)
+        res = await self.apply_filter_for_guild(interaction.guild_id, "custom", norm_params)
+        embed = self._build_filter_status_embed(interaction.guild_id, res)
+        if save_as:
+            ok, msg_or_name, _ = await FilterService.save_user_preset(interaction.user.id, save_as, norm_params)
+            note = f"\n💾 Saved as preset **{msg_or_name}**." if ok else f"\n⚠️ Could not save preset: {msg_or_name}"
+            embed.description = (embed.description or "") + note
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @filter_group.command(name="save", description="Save the currently active custom filter parameters under a name.")
+    @app_commands.describe(name="Preset name to save (up to 32 characters)")
+    async def slash_filter_save(self, interaction: discord.Interaction, name: str):
+        queue = self.service.get_queue(interaction.guild_id)
+        if queue.active_filter_id != "custom" or not queue.active_filter_params:
+            await interaction.response.send_message(
+                embed=make_error_embed(
+                    description="No custom filter is currently active.",
+                    details="Run `/filter custom ...` first, then run `/filter save <name>` (or pass `save_as` directly).",
+                    is_warning=True,
+                ),
+                ephemeral=True,
+            )
+            return
+        ok, info, norm = await FilterService.save_user_preset(interaction.user.id, name, queue.active_filter_params)
+        if not ok:
+            await interaction.response.send_message(embed=make_error_embed(description=info, is_warning=True), ephemeral=True)
+            return
+        await interaction.response.send_message(
+            embed=make_success_embed(f"### 💾 Saved Preset **{info}**\n`{get_preset_display_name('custom', norm)}`"),
+            ephemeral=True,
+        )
+
+    @filter_group.command(name="load", description="Load and apply one of your saved custom filter presets.")
+    @app_commands.describe(name="Name of your saved custom preset")
+    async def slash_filter_load(self, interaction: discord.Interaction, name: str):
+        queue = self.service.get_queue(interaction.guild_id)
+        allowed, dj_role_id = await self._has_dj_permission(interaction.guild, interaction.user, queue)
+        if not allowed:
+            await interaction.response.send_message(
+                embed=make_error_embed(description=f"DJ role <@&{dj_role_id}> required to load filters.", is_warning=True),
+                ephemeral=True,
+            )
+            return
+        saved = await FilterService.get_user_preset(interaction.user.id, name)
+        if not saved:
+            await interaction.response.send_message(
+                embed=make_error_embed(description=f"Saved preset `{name}` was not found.", is_warning=True),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        res = await self.apply_filter_for_guild(interaction.guild_id, "custom", saved["params"])
+        await interaction.followup.send(
+            embed=self._build_filter_status_embed(interaction.guild_id, res, preset_label=saved["preset_name"]),
+            ephemeral=True,
+        )
+
+    @filter_group.command(name="delete", description="Delete one of your saved custom filter presets.")
+    @app_commands.describe(name="Name of your saved preset to delete")
+    async def slash_filter_delete(self, interaction: discord.Interaction, name: str):
+        ok, info = await FilterService.delete_user_preset(interaction.user.id, name)
+        if not ok:
+            await interaction.response.send_message(embed=make_error_embed(description=info, is_warning=True), ephemeral=True)
+            return
+        await interaction.response.send_message(
+            embed=make_success_embed(f"### 🗑️ Deleted Preset **{info}**."),
+            ephemeral=True,
+        )
+
+    @slash_filter_load.autocomplete("name")
+    @slash_filter_delete.autocomplete("name")
+    async def filter_saved_preset_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        q = (current or "").strip().lower()
+        try:
+            saved = await FilterService.list_user_presets(interaction.user.id)
+            return [
+                app_commands.Choice(name=f"🎛️ {p['preset_name']}"[:100], value=p["preset_name"][:100])
+                for p in saved
+                if not q or q in p["preset_name"].lower()
+            ][:25]
+        except Exception:
+            return []
+
+    @commands.command(name="filter", aliases=["filters", "eq"], description="Open audio filter menu or apply preset/off/custom.")
+    async def cmd_filter(self, ctx: commands.Context, *, arg: Optional[str] = None):
+        queue = self.service.get_queue(ctx.guild.id)
+        allowed, dj_role_id = await self._has_dj_permission(ctx.guild, ctx.author, queue)
+        if not allowed:
+            await ctx.send(
+                embed=make_error_embed(description=f"DJ role <@&{dj_role_id}> required to change audio filters.", is_warning=True),
+                delete_after=15,
+            )
+            return
+
+        if not getattr(queue, "filter_loaded", False):
+            fid_db, fparams_db = await FilterService.get_guild_filter(ctx.guild.id)
+            queue.active_filter_id = fid_db
+            queue.active_filter_params = fparams_db
+            queue.filter_loaded = True
+
+        if not arg or not arg.strip():
+            saved = await FilterService.list_user_presets(ctx.author.id)
+            cur_name = get_preset_display_name(queue.active_filter_id, queue.active_filter_params, include_headphone_tag=True)
+            embed = discord.Embed(
+                title="🎛️ SyncInk Audio Filter Studio",
+                description=format_discord_emojis(
+                    f"{Emojis.S_ARROW} **Active Filter:** `{cur_name}`\n"
+                    f"{Emojis.S_ARROW} Pick a filter from the menu or use `/filter custom`."
+                ),
+                color=BRAND_COLOR,
+            )
+            view = FilterMenuView(self, ctx.guild.id, ctx.author.id, queue.active_filter_id, saved)
+            await ctx.send(embed=embed, view=view)
+            return
+
+        raw = arg.strip()
+        if raw.lower().startswith("custom"):
+            rest = raw[6:].strip()
+            parsed = {}
+            for tok in rest.split():
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    k_low = k.strip().lower()
+                    if k_low in CUSTOM_FILTER_LIMITS:
+                        try:
+                            parsed[k_low] = float(v.strip())
+                        except ValueError:
+                            pass
+            if not parsed:
+                await ctx.send(
+                    embed=make_error_embed(description="Example: `?filter custom bass=4 reverb=0.3 speed=0.9`", is_warning=True),
+                    delete_after=15,
+                )
+                return
+            res = await self.apply_filter_for_guild(ctx.guild.id, "custom", normalize_custom_params(parsed))
+            await ctx.send(embed=self._build_filter_status_embed(ctx.guild.id, res), delete_after=20)
+            return
+
+        resolved_id = resolve_preset_id(raw)
+        if resolved_id and resolved_id != "custom":
+            res = await self.apply_filter_for_guild(ctx.guild.id, resolved_id, None)
+            await ctx.send(embed=self._build_filter_status_embed(ctx.guild.id, res), delete_after=20)
+            return
+
+        saved = await FilterService.get_user_preset(ctx.author.id, raw)
+        if saved:
+            res = await self.apply_filter_for_guild(ctx.guild.id, "custom", saved["params"])
+            await ctx.send(embed=self._build_filter_status_embed(ctx.guild.id, res, preset_label=saved["preset_name"]), delete_after=20)
+            return
+
+        await ctx.send(
+            embed=make_error_embed(description=f"Unknown filter `{raw}`. Run `?filter` to open the menu.", is_warning=True),
+            delete_after=15,
+        )
 
     @commands.command(name="lyrics", aliases=["ly", "lyric"], description="Show synchronized or full lyrics for the active track or a query.")
     async def cmd_lyrics(self, ctx: commands.Context, *, query: Optional[str] = None):

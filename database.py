@@ -255,6 +255,19 @@ class DatabaseManager:
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_spotify_playlists_user ON user_spotify_playlists(discord_user_id);")
 
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS user_filter_presets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    discord_user_id INTEGER NOT NULL,
+                    preset_name TEXT NOT NULL,
+                    params_json TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(discord_user_id, preset_name)
+                );
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_filter_presets_user ON user_filter_presets(discord_user_id);")
+
             # Ensure all columns exist on guild_settings
             cursor.execute("PRAGMA table_info(guild_settings);")
             existing_cols = {col[1] for col in cursor.fetchall()}
@@ -268,7 +281,9 @@ class DatabaseManager:
                 "server_language": "TEXT DEFAULT 'en'",
                 "preferred_radio_country": "TEXT DEFAULT 'India'",
                 "audia_genre": "TEXT",
-                "audia_mood": "TEXT"
+                "audia_mood": "TEXT",
+                "active_filter": "TEXT DEFAULT 'off'",
+                "active_filter_params": "TEXT",
             }
             for col_name, col_type in desired_cols.items():
                 if col_name not in existing_cols:

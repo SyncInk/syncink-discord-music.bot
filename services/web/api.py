@@ -779,7 +779,7 @@ class DashboardAPI:
         elif action == "volume":
             vol = body.get("volume")
             if vol is not None:
-                val = max(1, min(150, int(vol)))
+                val = max(1, min(200, int(vol)))
                 queue.volume = val
                 if vc and vc.source:
                     curr = vc.source
@@ -790,6 +790,25 @@ class DashboardAPI:
                             except Exception:
                                 pass
                         curr = getattr(curr, "original", None) or getattr(curr, "_source", None) or getattr(curr, "source", None)
+
+        elif action == "filter":
+            raw_filter = (body.get("filter") or "off").strip()
+            custom_params = body.get("params") if isinstance(body.get("params"), dict) else None
+            from services.filter_config import resolve_preset_id, normalize_custom_params
+            fid = resolve_preset_id(raw_filter) or ("custom" if custom_params else "off")
+            music_cog = bot.get_cog("Music") if bot else None
+            if music_cog and hasattr(music_cog, "apply_filter_for_guild"):
+                res = await music_cog.apply_filter_for_guild(
+                    guild_id,
+                    fid,
+                    normalize_custom_params(custom_params) if fid == "custom" else None,
+                )
+                response_message = f"Audio filter set to {res.get('name', fid)}"
+            else:
+                from services.filter_service import FilterService
+                fid_saved, norm_p = await FilterService.set_guild_filter(guild_id, fid, custom_params)
+                queue.active_filter_id = fid_saved
+                queue.active_filter_params = norm_p
 
         elif action == "loop":
             mode = body.get("mode", "off")

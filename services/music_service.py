@@ -1,3 +1,4 @@
+import array
 import asyncio
 import concurrent.futures
 import os
@@ -292,20 +293,35 @@ class GuildMusicQueue:
         self.session_artists: List[str] = []
         self.preresolve_task: Optional[asyncio.Task] = None
         self._play_timing: Optional[Dict[str, Any]] = None
+        # Audio Filter Engine state (Condition 2 & Condition 3)
+        self.active_filter_id: str = "off"
+        self.active_filter_params: Dict[str, Any] = {}
+        self.active_speed: float = 1.0
+        self.filter_loaded: bool = False
 
     @property
     def size(self) -> int:
         return len(self.tracks)
 
+    def get_effective_speed(self) -> float:
+        cur = self.current_track
+        if cur and (getattr(cur, "is_radio", False) or getattr(cur, "is_live", False)):
+            return 1.0
+        return max(0.5, min(2.0, float(getattr(self, "active_speed", 1.0) or 1.0)))
+
     def get_playback_time_exact(self, is_playing: Optional[bool] = None, is_paused: Optional[bool] = None) -> float:
-        """Returns sub-second audio position locked to delivered 20ms PCM frames (or wall clock fallback)."""
+        """Returns sub-second track timeline position scaled by active filter playback speed."""
         if not self.current_track:
             return 0.0
+        speed = self.get_effective_speed()
         active_src = getattr(self, "active_audio_source", None)
         if active_src is not None and hasattr(active_src, "elapsed_audio_seconds"):
             if not getattr(active_src, "audio_started", False) and self.seek_offset <= 0.0:
                 return 0.0
-            pos = float(self.seek_offset or 0.0) + float(active_src.elapsed_audio_seconds)
+            src_speed = getattr(active_src, "effective_speed", None)
+            if src_speed is not None and not (getattr(self.current_track, "is_radio", False) or getattr(self.current_track, "is_live", False)):
+                speed = max(0.5, min(2.0, float(src_speed)))
+            pos = float(self.seek_offset or 0.0) + (float(active_src.elapsed_audio_seconds) * speed)
             return max(0.0, pos)
         if self.start_time == 0.0:
             return max(0.0, float(self.seek_offset or 0.0))
@@ -314,7 +330,7 @@ class GuildMusicQueue:
             active = self.paused_at - self.start_time - self.total_paused_duration
         else:
             active = time.time() - self.start_time - self.total_paused_duration
-        return max(0.0, float(self.seek_offset or 0.0) + float(active))
+        return max(0.0, float(self.seek_offset or 0.0) + (float(active) * speed))
 
     def get_playback_time(self) -> int:
         return max(0, int(self.get_playback_time_exact()))
@@ -338,6 +354,107 @@ class GuildMusicQueue:
         if self.inactivity_task and not self.inactivity_task.done():
             self.inactivity_task.cancel()
         self.inactivity_task = None
+
+
+class SafePCMLimiterTransformer(discord.AudioSource):
+    """
+    Post-gain volume + lookahead-envelope & soft-knee peak limiter (Condition 2).
+    Runs strictly AFTER FFmpeg filters and volume gain (up to 200%) so high volume
+    never hard-clips at +-32767, while keeping 100% Clean Default bit-transparent
+    when volume == 1.0 and peaks are within safe headroom.
+    """
+    SOFT_KNEE = 28500.0
+    CEILING = 32120.0
+    KNEE_SPAN = CEILING - SOFT_KNEE  # 3620.0
+
+    def __init__(self, original: discord.AudioSource, volume: float = 1.0):
+        self.original = original
+        self._volume = max(0.0, min(2.0, float(volume)))
+        self._env_gain: float = 1.0
+        self.peak_input_sample: int = 0
+        self.peak_output_sample: int = 0
+        self.hard_clipped_samples: int = 0
+        self.limited_frames: int = 0
+
+    @property
+    def volume(self) -> float:
+        return self._volume
+
+    @volume.setter
+    def volume(self, val: float) -> None:
+        self._volume = max(0.0, min(2.0, float(val)))
+
+    def is_opus(self) -> bool:
+        return False
+
+    def cleanup(self) -> None:
+        orig = getattr(self, "original", None)
+        if orig is not None:
+            try:
+                orig.cleanup()
+            except Exception:
+                pass
+
+    def read(self) -> bytes:
+        data = self.original.read()
+        if not data:
+            return b""
+        vol = self._volume
+        samples = array.array("h")
+        samples.frombytes(data)
+        if not samples:
+            return data
+
+        hi_raw = max(samples)
+        lo_raw = min(samples)
+        peak_raw = max(abs(hi_raw), abs(lo_raw))
+        if peak_raw > self.peak_input_sample:
+            self.peak_input_sample = peak_raw
+
+        # Bit-exact transparent fast path for Clean Default (100% volume & clean headroom)
+        if abs(vol - 1.0) < 1e-4 and self._env_gain >= 0.9999 and peak_raw <= int(self.SOFT_KNEE):
+            if peak_raw > self.peak_output_sample:
+                self.peak_output_sample = peak_raw
+            return data
+
+        # Smooth attack/release envelope targeting safe peak ceiling BEFORE sample soft-clip
+        raw_scaled_peak = peak_raw * vol
+        if raw_scaled_peak > self.CEILING:
+            target_env = self.CEILING / raw_scaled_peak
+            self._env_gain = min(self._env_gain, target_env)
+            self.limited_frames += 1
+        else:
+            self._env_gain = min(1.0, self._env_gain + 0.14 * (1.0 - self._env_gain))
+
+        scale = vol * self._env_gain
+        knee = self.SOFT_KNEE
+        span = self.KNEE_SPAN
+        ceil = self.CEILING
+
+        if peak_raw * scale <= knee:
+            # Linear region below soft-knee: exact sample scaling without saturation curve
+            out = array.array("h", (int(round(s * scale)) for s in samples))
+        else:
+            # Soft-knee asymptotic compression strictly below CEILING (<32120) -> 0 hard-clipped samples
+            scaled_list = []
+            for s in samples:
+                x = s * scale
+                ax = abs(x)
+                if ax > knee:
+                    over = ax - knee
+                    ax_limited = knee + span * (over / (over + span))
+                    if ax_limited >= ceil:
+                        ax_limited = ceil - 1.0
+                    x = ax_limited if x >= 0 else -ax_limited
+                scaled_list.append(int(round(x)))
+            out = array.array("h", scaled_list)
+
+        out_hi = max(abs(min(out)), abs(max(out)))
+        if out_hi > self.peak_output_sample:
+            self.peak_output_sample = out_hi
+        if out_hi >= 32767:
+            self.hard_clipped_samples += sum(1 for v in out if abs(v) >= 32767)
+        return out.tobytes()
 
 
 class BufferedAudioSource(discord.AudioSource):
@@ -365,6 +482,8 @@ class BufferedAudioSource(discord.AudioSource):
         self._on_first_buffered = on_first_buffered
         self._stderr_file = stderr_file
         self._timing: Optional[Dict[str, Any]] = None
+        self.effective_speed: float = 1.0
+        self.filter_id: str = "off"
         self._created_at: float = time.perf_counter()
         self._first_read_logged: bool = False
         self.first_buffer_ms: Optional[float] = None
@@ -1540,8 +1659,10 @@ class MusicService:
         on_first_frame: Optional[Callable[[], None]] = None,
         on_first_buffered: Optional[Callable[[], None]] = None,
         timing: Optional[Dict[str, Any]] = None,
+        filter_id: str = "off",
+        custom_filter_params: Optional[Dict[str, Any]] = None,
     ) -> discord.AudioSource:
-        """Constructs an FFmpeg-backed PCMVolumeTransformer with tuned probing, matched UA, and stderr capture."""
+        """Constructs an FFmpeg-backed SafePCMLimiterTransformer with tuned probing, active filter, matched UA, and stderr capture."""
         t_create = time.perf_counter()
         ffmpeg_bin = get_ffmpeg_path()
         is_radio_or_live = bool(track.is_radio or track.is_live or track.platform == "radio")
@@ -1577,7 +1698,16 @@ class MusicService:
         )
         if seek_seconds and seek_seconds > 0 and not track.is_radio and not track.is_live:
             before_options = f"-ss {float(seek_seconds):.2f} " + before_options
+
+        from services.filter_config import build_filter_graph
+        af_str, effective_speed, _filter_meta = build_filter_graph(
+            filter_id=filter_id,
+            custom_params=custom_filter_params,
+            is_live_radio=is_radio_or_live,
+        )
         options = "-vn -ar 48000 -ac 2 -nostats -loglevel error"
+        if af_str:
+            options += f' -af "{af_str}"'
 
         stderr_file = None
         try:
@@ -1595,7 +1725,7 @@ class MusicService:
         )
         ffmpeg_spawn_ms = (time.perf_counter() - t_ff) * 1000.0
         vol_normalized = max(0.01, min(2.0, volume / 100.0))
-        vol_transformed = discord.PCMVolumeTransformer(pcm, volume=vol_normalized)
+        vol_transformed = SafePCMLimiterTransformer(pcm, volume=vol_normalized)
         buffered = BufferedAudioSource(
             vol_transformed,
             buffer_size=150,
@@ -1604,14 +1734,19 @@ class MusicService:
             stderr_file=stderr_file,
         )
         buffered._timing = timing
+        buffered.effective_speed = effective_speed
+        buffered.filter_id = _filter_meta.get("id", "off")
         if timing is not None:
             timing["ffmpeg_spawn_ms"] = round(ffmpeg_spawn_ms, 1)
             timing["audio_source_created_at"] = t_create
             timing["probesize"] = probesize
             timing["analyzeduration"] = analyzeduration
+            timing["filter_id"] = buffered.filter_id
+            timing["filter_speed"] = effective_speed
         log.info(
             f"[PlayTiming] step=ffmpeg_spawn elapsed={ffmpeg_spawn_ms:.1f}ms "
-            f"probesize={probesize} analyzeduration={analyzeduration} vol={volume}% track={track.clean_title!r}"
+            f"probesize={probesize} analyzeduration={analyzeduration} vol={volume}% "
+            f"filter={buffered.filter_id} speed={effective_speed:.2f}x track={track.clean_title!r}"
         )
         return buffered
 
@@ -1624,6 +1759,8 @@ class MusicService:
         on_first_buffered: Optional[Callable[[], None]] = None,
         timing: Optional[Dict[str, Any]] = None,
         max_retries: int = 2,
+        filter_id: str = "off",
+        custom_filter_params: Optional[Dict[str, Any]] = None,
     ) -> discord.AudioSource:
         """
         Creates a BufferedAudioSource and waits briefly for frame #1 or early FFmpeg HTTP 403/EOF.
@@ -1641,6 +1778,8 @@ class MusicService:
                 on_first_frame=on_first_frame,
                 on_first_buffered=on_first_buffered,
                 timing=timing,
+                filter_id=filter_id,
+                custom_filter_params=custom_filter_params,
             )
             ready = await asyncio.to_thread(src.wait_until_ready, ready_timeout)
             if ready:
