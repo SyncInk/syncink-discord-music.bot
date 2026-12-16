@@ -4,7 +4,7 @@ import os
 import random
 import sys
 import time
-from typing import Optional, Literal, Union
+from typing import Any, Dict, Literal, Optional, Union
 
 import discord
 from discord.ext import commands
@@ -2364,7 +2364,13 @@ class Music(commands.Cog):
 
         self.notify_dashboard(member.guild.id)
 
-    async def ensure_voice(self, interaction: discord.Interaction) -> Optional[discord.VoiceClient]:
+    async def ensure_voice(
+        self,
+        interaction: discord.Interaction,
+        timing: Optional[Dict[str, Any]] = None,
+    ) -> Optional[discord.VoiceClient]:
+        t_vc_start = time.perf_counter()
+        timing = timing if timing is not None else {}
         member = interaction.user
         if not isinstance(member, discord.Member):
             member = interaction.guild.get_member(interaction.user.id) or interaction.user
@@ -2388,14 +2394,21 @@ class Music(commands.Cog):
             return None
 
         vc = interaction.guild.voice_client
+        vc_mode = "reused"
+        deps_ms = 0.0
+        connect_ms = 0.0
         try:
+            t_dep = time.perf_counter()
             await self._ensure_voice_dependencies()
+            deps_ms = (time.perf_counter() - t_dep) * 1000.0
+            t_conn = time.perf_counter()
             if not vc or not vc.is_connected():
                 if vc:
                     try:
                         await vc.disconnect(force=True)
                     except Exception:
                         pass
+                vc_mode = "fresh_connect"
                 vc = await channel.connect(self_deaf=True, timeout=15.0, reconnect=True)
             elif vc.channel.id != channel.id:
                 listeners = [m for m in vc.channel.members if not m.bot]
@@ -2412,7 +2425,9 @@ class Music(commands.Cog):
                         delay=15
                     )
                     return None
+                vc_mode = "moved"
                 await vc.move_to(channel)
+            connect_ms = (time.perf_counter() - t_conn) * 1000.0
         except Exception as e:
             log.exception("[Voice Connect Error] %s: %r", type(e).__name__, str(e))
             display_error, details = self._voice_error_details(e)
@@ -2424,6 +2439,19 @@ class Music(commands.Cog):
                 delay=30
             )
             return None
+
+        total_vc_ms = (time.perf_counter() - t_vc_start) * 1000.0
+        ch_bitrate_kbps = int(getattr(channel, "bitrate", 64000) or 64000) // 1000
+        rtc_region = getattr(channel, "rtc_region", None) or "auto"
+        timing["voice_connect_ms"] = round(total_vc_ms, 1)
+        timing["voice_connect_mode"] = vc_mode
+        timing["voice_deps_ms"] = round(deps_ms, 1)
+        timing["channel_bitrate_kbps"] = ch_bitrate_kbps
+        log.info(
+            f"[PlayTiming] [gid={interaction.guild_id}] step=voice_connect mode={vc_mode} "
+            f"deps={deps_ms:.1f}ms connect={connect_ms:.1f}ms total={total_vc_ms:.1f}ms "
+            f"channel_bitrate={ch_bitrate_kbps}kbps region={rtc_region}"
+        )
 
         queue = self.service.get_queue(interaction.guild_id)
         queue.voice_client = vc
@@ -2496,18 +2524,22 @@ class Music(commands.Cog):
         return embed
 
     async def enqueue_and_play(self, interaction: discord.Interaction, tracks: list[Track]):
+        t_enq = time.perf_counter()
         queue = self.service.get_queue(interaction.guild_id)
+        timing = getattr(queue, "_play_timing", None)
         dedicated = await self.get_dedicated_text_channel(interaction.guild)
         target_channel = dedicated if dedicated else interaction.channel
         queue.text_channel = target_channel
         queue.cancel_inactivity()
 
         # Actively learn member music taste from manual /play commands
+        t_taste = time.perf_counter()
         for t in tracks:
             try:
                 AutoPlayService.get_instance().record_track_play(interaction.user.id, t, manual=True)
             except Exception as e:
                 log.debug(f"[AutoPlay Taste Learning] {e}")
+        taste_ms = (time.perf_counter() - t_taste) * 1000.0
 
         is_first = queue.current_track is None and not (queue.voice_client and queue.voice_client.is_playing())
 
@@ -2516,6 +2548,7 @@ class Music(commands.Cog):
             queue.tracks.extend(tracks)
             await self.play_track(queue, first_track)
 
+            t_reply_start = time.perf_counter()
             if queue.now_playing_message:
                 try:
                     await queue.now_playing_message.delete()
@@ -2546,10 +2579,29 @@ class Music(commands.Cog):
                 else:
                     msg = await interaction.response.send_message(view=view)
                 queue.now_playing_message = msg
+
+            reply_ms = (time.perf_counter() - t_reply_start) * 1000.0
+            if isinstance(timing, dict):
+                t0 = timing.get("t0", t_enq)
+                timing["taste_record_ms"] = round(taste_ms, 1)
+                timing["discord_reply_ms"] = round(reply_ms, 1)
+                timing["total_to_reply_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+                log.info(
+                    f"[PlayTiming] [gid={interaction.guild_id}] step=reply_sent "
+                    f"taste_record={taste_ms:.1f}ms reply_send={reply_ms:.1f}ms "
+                    f"total_from_interaction={timing['total_to_reply_ms']}ms"
+                )
         else:
+            queue._play_timing = None
             total_added = len(tracks)
             queue.tracks.extend(tracks)
             added_track = tracks[0]
+            if isinstance(timing, dict):
+                t0 = timing.get("t0", t_enq)
+                log.info(
+                    f"[PlayTiming] [gid={interaction.guild_id}] step=enqueued count={total_added} "
+                    f"from_interaction={(time.perf_counter() - t0) * 1000.0:.1f}ms"
+                )
 
             if dedicated and interaction.channel_id != dedicated.id:
                 if total_added > 1:
@@ -2600,6 +2652,13 @@ class Music(commands.Cog):
                         await interaction.response.send_message(view=view)
 
     async def play_track(self, queue: GuildMusicQueue, track: Track, start_position: float = 0.0) -> bool:
+        t_play_start = time.perf_counter()
+        timing = getattr(queue, "_play_timing", None)
+        if not isinstance(timing, dict):
+            timing = {"t0": t_play_start, "guild_id": queue.guild_id, "query": track.clean_title}
+        else:
+            queue._play_timing = None
+
         queue.playback_token += 1
         playback_token = queue.playback_token
         queue.current_track = track
@@ -2613,11 +2672,48 @@ class Music(commands.Cog):
             queue.active_radio_station = None
             queue.active_radio_station_info = None
 
+        def _on_first_buffered():
+            if queue.playback_token != playback_token:
+                return
+            src = queue.active_audio_source
+            buf_ms = getattr(src, "first_buffer_ms", None)
+            t0 = timing.get("t0", t_play_start)
+            total_ms = (time.perf_counter() - t0) * 1000.0
+            timing["buffering_first_pcm_ms"] = round(float(buf_ms or 0.0), 1)
+            timing["total_to_first_buffer_ms"] = round(total_ms, 1)
+            log.info(
+                f"[PlayTiming] [gid={queue.guild_id}] step=buffering "
+                f"ffmpeg_first_pcm={timing['buffering_first_pcm_ms']}ms "
+                f"from_interaction={timing['total_to_first_buffer_ms']}ms "
+                f"track={track.clean_title!r}"
+            )
+
         def _on_first_frame():
             if queue.playback_token != playback_token:
                 return
             if queue.start_time == 0.0:
                 queue.start_time = time.time()
+            src = queue.active_audio_source
+            first_audio_ms = getattr(src, "first_audio_ms", None)
+            underruns = getattr(src, "underruns_before_start", 0)
+            t0 = timing.get("t0", t_play_start)
+            total_first_audio_ms = (time.perf_counter() - t0) * 1000.0
+            from_play_ms = (time.perf_counter() - t_play_start) * 1000.0
+            timing["first_audio_from_source_ms"] = round(float(first_audio_ms or 0.0), 1)
+            timing["first_audio_from_play_ms"] = round(from_play_ms, 1)
+            timing["underrun_silence_frames"] = int(underruns or 0)
+            timing["total_to_first_audio_ms"] = round(total_first_audio_ms, 1)
+            log.info(
+                f"[PlayTiming] [gid={queue.guild_id}] step=first_audio "
+                f"from_source={timing['first_audio_from_source_ms']}ms "
+                f"from_play_track={timing['first_audio_from_play_ms']}ms "
+                f"underrun_silence={timing['underrun_silence_frames']}frames "
+                f"total_from_interaction={timing['total_to_first_audio_ms']}ms "
+                f"breakdown={{defer={timing.get('defer_ack_ms')}, vc={timing.get('voice_connect_ms')}, "
+                f"search={timing.get('search_total_ms')}, meta={timing.get('metadata_total_ms')}, "
+                f"art={timing.get('artwork_lookup_ms')}, stream={timing.get('stream_url_ms')}, "
+                f"ffmpeg_buf={timing.get('buffering_first_pcm_ms')}, reply={timing.get('total_to_reply_ms')}}}ms"
+            )
             try:
                 if self.bot and hasattr(self.bot, "loop") and self.bot.loop and not self.bot.loop.is_closed():
                     self.bot.loop.call_soon_threadsafe(self.notify_dashboard, queue.guild_id)
@@ -2627,12 +2723,14 @@ class Music(commands.Cog):
         try:
             # yt-dlp media URLs are signed and short-lived. Resolve again when the
             # track actually starts, especially for items that waited in the queue.
-            await self.service.refresh_stream_url(track)
+            await self.service.refresh_stream_url(track, timing=timing)
             audio_source = self.service.create_audio_source(
                 track,
                 volume=queue.volume,
                 seek_seconds=queue.seek_offset,
                 on_first_frame=_on_first_frame,
+                on_first_buffered=_on_first_buffered,
+                timing=timing,
             )
             queue.active_audio_source = audio_source
         except Exception as src_err:
@@ -3528,6 +3626,7 @@ class Music(commands.Cog):
                 msg = await ctx.send(view=view)
                 queue.now_playing_message = msg
         else:
+            queue._play_timing = None
             total_added = len(tracks)
             queue.tracks.extend(tracks)
             added_track = tracks[0]
@@ -3606,8 +3705,30 @@ class Music(commands.Cog):
     @app_commands.command(name="play", description="Search & stream high-fidelity audio from YouTube, Spotify, etc.")
     @app_commands.describe(query="Song title, artist, or music URL", platform="Preferred streaming platform")
     async def slash_play(self, interaction: discord.Interaction, query: str, platform: Literal["auto", "youtube", "spotify", "soundcloud", "applemusic", "deezer", "tidal"] = "auto"):
+        t_recv = time.perf_counter()
+        gateway_lag_ms = 0.0
+        if getattr(interaction, "created_at", None):
+            try:
+                gateway_lag_ms = max(0.0, (discord.utils.utcnow() - interaction.created_at).total_seconds() * 1000.0)
+            except Exception:
+                pass
+
         # 1. Defer immediately to avoid Discord 3-second interaction timeout
         await interaction.response.defer()
+        defer_ack_ms = (time.perf_counter() - t_recv) * 1000.0
+        timing: Dict[str, Any] = {
+            "t0": t_recv,
+            "guild_id": interaction.guild_id,
+            "query": query,
+            "platform": platform,
+            "gateway_lag_ms": round(gateway_lag_ms, 1),
+            "defer_ack_ms": round(defer_ack_ms, 1),
+        }
+        log.info(
+            f"[PlayTiming] [gid={interaction.guild_id}] step=interaction_received "
+            f"gateway_lag={timing['gateway_lag_ms']}ms defer_ack={timing['defer_ack_ms']}ms "
+            f"platform={platform} query={query!r}"
+        )
 
         member = interaction.user
         if not isinstance(member, discord.Member) and interaction.guild:
@@ -3623,9 +3744,11 @@ class Music(commands.Cog):
             return
 
         # 2. Connect voice, resolve dedicated channel, and search/extract concurrently!
-        voice_task = asyncio.create_task(self.ensure_voice(interaction))
+        voice_task = asyncio.create_task(self.ensure_voice(interaction, timing=timing))
         dedicated_task = asyncio.create_task(self.get_dedicated_text_channel(interaction.guild))
-        search_task = asyncio.create_task(self.service.search_and_extract(query, interaction.user, platform=platform, limit=1))
+        search_task = asyncio.create_task(
+            self.service.search_and_extract(query, interaction.user, platform=platform, limit=1, timing=timing)
+        )
 
         vc = await voice_task
         if not vc:
@@ -3650,10 +3773,12 @@ class Music(commands.Cog):
             await self.send_error_embed(interaction, description=f"No tracks found for: **{query}**", is_warning=True)
             return
 
-        # 3. Play immediately (stream_url is already resolved on single-track queries!)
+        # 3. Play immediately (attach step timing context for enqueue + play_track + first_audio)
+        queue._play_timing = timing
         try:
             await self.enqueue_and_play(interaction, tracks)
         except Exception as e:
+            queue._play_timing = None
             log.error(f"[Enqueue Error] {e}")
             await self.send_error_embed(interaction, description=f"Could not start playback: `{e}`", delay=30)
 

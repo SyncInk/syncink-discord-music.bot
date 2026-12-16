@@ -229,6 +229,7 @@ class GuildMusicQueue:
         self.last_autoplay_meta: Optional[Dict[str, Any]] = None
         self.session_played_history: List[str] = []
         self.session_artists: List[str] = []
+        self._play_timing: Optional[Dict[str, Any]] = None
 
     @property
     def size(self) -> int:
@@ -289,6 +290,7 @@ class BufferedAudioSource(discord.AudioSource):
         source: discord.AudioSource,
         buffer_size: int = 150,
         on_first_frame: Optional[Callable[[], None]] = None,
+        on_first_buffered: Optional[Callable[[], None]] = None,
     ):
         # 150 frames * 20ms = 3.0 seconds of audio pre-buffering
         self.original = source
@@ -296,6 +298,12 @@ class BufferedAudioSource(discord.AudioSource):
         self._stopped = threading.Event()
         self._finished = False
         self._on_first_frame = on_first_frame
+        self._on_first_buffered = on_first_buffered
+        self._created_at: float = time.perf_counter()
+        self._first_read_logged: bool = False
+        self.first_buffer_ms: Optional[float] = None
+        self.first_audio_ms: Optional[float] = None
+        self.underruns_before_start: int = 0
         self.real_frames_read: int = 0
         self.audio_started: bool = False
 
@@ -323,6 +331,16 @@ class BufferedAudioSource(discord.AudioSource):
                     data = self.original.read()
                     if not data:
                         break
+                    if not self._first_read_logged:
+                        self._first_read_logged = True
+                        self.first_buffer_ms = (time.perf_counter() - self._created_at) * 1000.0
+                        if self._on_first_buffered:
+                            cb_buf = self._on_first_buffered
+                            self._on_first_buffered = None
+                            try:
+                                cb_buf()
+                            except Exception:
+                                pass
                     while not self._stopped.is_set():
                         try:
                             self._buffer.put(data, timeout=0.1)
@@ -344,6 +362,7 @@ class BufferedAudioSource(discord.AudioSource):
             self.real_frames_read += 1
             if not self.audio_started:
                 self.audio_started = True
+                self.first_audio_ms = (time.perf_counter() - self._created_at) * 1000.0
                 if self._on_first_frame:
                     cb = self._on_first_frame
                     self._on_first_frame = None
@@ -356,6 +375,8 @@ class BufferedAudioSource(discord.AudioSource):
             if self._finished:
                 return b""
             self._underrun_count += 1
+            if not self.audio_started:
+                self.underruns_before_start += 1
             # If thread has finished or 50 frames (1s) of silence while thread exited, return EOF
             if self._underrun_count > 50 and not self._thread.is_alive():
                 self._finished = True
@@ -527,9 +548,13 @@ class MusicService:
         expected_title: Optional[str] = None,
         expected_artist: Optional[str] = None,
         expected_artwork: Optional[str] = None,
+        timing: Optional[Dict[str, Any]] = None,
     ) -> List[Track]:
         """Extracts playable Tracks using yt-dlp with official Spotify API, official scoring, and square cover resolution."""
         from services.artwork_service import ArtworkService, is_fallback_artwork, is_unofficial_video_artwork
+
+        t_search_start = time.perf_counter()
+        timing = timing if timing is not None else {}
 
         query = query.strip()
         if "/shorts/" in query.lower():
@@ -546,8 +571,10 @@ class MusicService:
         from services.spotify import SpotifyResolver
         if SpotifyResolver.is_spotify_url_or_uri(query):
             detected_platform = "spotify"
+            t_sp = time.perf_counter()
             try:
                 res_type, normalized_tracks, container = await SpotifyResolver.resolve(query, limit=100)
+                timing["spotify_resolve_ms"] = round((time.perf_counter() - t_sp) * 1000.0, 1)
                 if normalized_tracks:
                     tracks: List[Track] = []
                     for nt in normalized_tracks:
@@ -568,11 +595,17 @@ class MusicService:
                     # If single track, resolve stream immediately for zero-lag start
                     if len(tracks) == 1:
                         try:
-                            await self.refresh_stream_url(tracks[0])
+                            await self.refresh_stream_url(tracks[0], timing=timing)
                         except Exception as ex:
                             log.warning(f"[Spotify Extract] Immediate stream resolution for '{tracks[0].title}': {ex}")
+                    timing["search_total_ms"] = round((time.perf_counter() - t_search_start) * 1000.0, 1)
+                    log.info(
+                        f"[PlayTiming] step=search platform=spotify resolve={timing['spotify_resolve_ms']}ms "
+                        f"stream_url={timing.get('stream_url_ms', 0.0)}ms total={timing['search_total_ms']}ms tracks={len(tracks)}"
+                    )
                     return tracks
             except Exception as se:
+                timing["spotify_resolve_ms"] = round((time.perf_counter() - t_sp) * 1000.0, 1)
                 log.warning(f"[Spotify Extract] Spotify resolve error: {se}. Falling back to oEmbed...")
 
             # Fallback to public oEmbed if Spotify resolver encountered error
@@ -620,9 +653,16 @@ class MusicService:
         def _extract(opts_to_use):
             if yt_dlp is None:
                 raise RuntimeError("yt-dlp is not installed. An administrator can run `?fixmusic` or `pip install yt-dlp` to enable audio playback.")
+            t_ydl_init = time.perf_counter()
             with yt_dlp.YoutubeDL(opts_to_use) as ydl:
-                return ydl.extract_info(search_query, download=False)
+                t_ydl_ext = time.perf_counter()
+                res = ydl.extract_info(search_query, download=False)
+                t_ydl_end = time.perf_counter()
+                timing["search_ydl_init_ms"] = round((t_ydl_ext - t_ydl_init) * 1000.0, 1)
+                timing["search_ydl_extract_ms"] = round((t_ydl_end - t_ydl_ext) * 1000.0, 1)
+                return res
 
+        t_ydl_call = time.perf_counter()
         info = None
         try:
             info = await loop.run_in_executor(None, _extract, opts)
@@ -658,7 +698,12 @@ class MusicService:
         if not info:
             return []
 
+        timing["search_ydl_total_ms"] = round((time.perf_counter() - t_ydl_call) * 1000.0, 1)
+        t_meta_start = time.perf_counter()
+        artwork_total_ms = 0.0
+
         entries = [e for e in (info.get("entries") if "entries" in info else [info]) if e]
+        raw_entry_count = len(entries)
         # Never surface YouTube Shorts anywhere in search or playback
         entries = [
             e for e in entries
@@ -710,6 +755,7 @@ class MusicService:
             if thumb and (is_fallback_artwork(thumb) or is_unofficial_video_artwork(thumb)):
                 thumb = None
             if not thumb and not is_live and detected_platform != "radio":
+                t_art = time.perf_counter()
                 try:
                     official = await ArtworkService.resolve_official_artwork(
                         c_title or raw_title,
@@ -722,6 +768,7 @@ class MusicService:
                         thumb = official
                 except Exception:
                     pass
+                artwork_total_ms += (time.perf_counter() - t_art) * 1000.0
 
             if not webpage_url:
                 continue
@@ -748,11 +795,33 @@ class MusicService:
             )
             tracks.append(track)
 
+        timing["metadata_total_ms"] = round((time.perf_counter() - t_meta_start) * 1000.0, 1)
+        timing["artwork_lookup_ms"] = round(artwork_total_ms, 1)
+        timing["metadata_clean_ms"] = round(max(0.0, timing["metadata_total_ms"] - artwork_total_ms), 1)
+        timing["search_total_ms"] = round((time.perf_counter() - t_search_start) * 1000.0, 1)
+        timing["extract_flat_mode"] = str(opts.get("extract_flat"))
+        timing["stream_resolved_in_search"] = bool(tracks and tracks[0]._stream_resolved_at > 0)
+        log.info(
+            f"[PlayTiming] step=search query={search_query!r} extract_flat={opts.get('extract_flat')} "
+            f"entries={raw_entry_count} ydl_init={timing.get('search_ydl_init_ms', 0.0)}ms "
+            f"ydl_extract={timing.get('search_ydl_extract_ms', 0.0)}ms total={timing['search_ydl_total_ms']}ms"
+        )
+        log.info(
+            f"[PlayTiming] step=metadata clean_score={timing['metadata_clean_ms']}ms "
+            f"artwork={timing['artwork_lookup_ms']}ms total={timing['metadata_total_ms']}ms "
+            f"stream_resolved={timing['stream_resolved_in_search']}"
+        )
+
         return tracks
 
-    async def refresh_stream_url(self, track: Track) -> str:
+    async def refresh_stream_url(self, track: Track, timing: Optional[Dict[str, Any]] = None) -> str:
         """Resolve a fresh media URL immediately before playback (extractor URLs expire)."""
+        timing = timing if timing is not None else {}
+        t_ref_start = time.perf_counter()
+
         if track.platform == "radio" or track.is_radio:
+            timing["stream_url_ms"] = 0.0
+            timing["stream_url_source"] = "radio_direct"
             return track.stream_url
 
         # Skip redundant yt-dlp round-trip if stream URL was freshly resolved in this session
@@ -764,6 +833,9 @@ class MusicService:
             and "youtu.be/" not in s_url
             and (time.time() - getattr(track, "_stream_resolved_at", 0.0)) < 120.0
         ):
+            timing["stream_url_ms"] = round((time.perf_counter() - t_ref_start) * 1000.0, 2)
+            timing["stream_url_source"] = "cached_in_track"
+            log.info(f"[PlayTiming] step=stream_url elapsed={timing['stream_url_ms']}ms source=cached_in_track track={track.clean_title!r}")
             return s_url
 
         if yt_dlp is None:
@@ -778,8 +850,12 @@ class MusicService:
         if track.platform == "spotify" or "open.spotify.com" in track.url:
             match_query = f"ytsearch1:{track.title} {track.author or ''}".strip()
             def _extract_spotify_stream():
+                t_i = time.perf_counter()
                 with yt_dlp.YoutubeDL(opts) as ydl:
+                    t_e = time.perf_counter()
                     res = ydl.extract_info(match_query, download=False)
+                    timing["stream_ydl_init_ms"] = round((t_e - t_i) * 1000.0, 1)
+                    timing["stream_ydl_extract_ms"] = round((time.perf_counter() - t_e) * 1000.0, 1)
                 if res and res.get("entries"):
                     return next((entry for entry in res["entries"] if entry), None)
                 return res
@@ -811,11 +887,25 @@ class MusicService:
                 cand_thumb = info.get("thumbnail")
                 if cand_thumb and not is_fallback_artwork(cand_thumb) and not is_unofficial_video_artwork(cand_thumb):
                     track.thumbnail = cand_thumb
+            timing["stream_url_ms"] = round((time.perf_counter() - t_ref_start) * 1000.0, 1)
+            timing["stream_url_source"] = "spotify_ytsearch1"
+            timing["stream_format_id"] = info.get("format_id")
+            timing["stream_abr"] = info.get("abr")
+            timing["stream_acodec"] = info.get("acodec")
+            log.info(
+                f"[PlayTiming] step=stream_url source=spotify_ytsearch1 ydl_init={timing.get('stream_ydl_init_ms', 0.0)}ms "
+                f"ydl_extract={timing.get('stream_ydl_extract_ms', 0.0)}ms elapsed={timing['stream_url_ms']}ms "
+                f"fmt={info.get('format_id')} codec={info.get('acodec')} abr={info.get('abr')}"
+            )
             return track.stream_url
 
         def _do_extract(extract_opts, target_url):
+            t_i = time.perf_counter()
             with yt_dlp.YoutubeDL(extract_opts) as ydl:
+                t_e = time.perf_counter()
                 res = ydl.extract_info(target_url, download=False)
+                timing["stream_ydl_init_ms"] = round((t_e - t_i) * 1000.0, 1)
+                timing["stream_ydl_extract_ms"] = round((time.perf_counter() - t_e) * 1000.0, 1)
             if res and res.get("entries"):
                 res = next((entry for entry in res["entries"] if entry), None)
             return res
@@ -851,6 +941,7 @@ class MusicService:
         track.stream_url = info["url"]
         track._stream_resolved_at = time.time()
         track.is_live = bool(info.get("is_live", track.is_live))
+        art_ref_ms = 0.0
         from services.artwork_service import is_fallback_artwork, is_unofficial_video_artwork, ArtworkService
         if is_fallback_artwork(track.thumbnail) or is_unofficial_video_artwork(track.thumbnail):
             cand = info.get("thumbnail")
@@ -859,6 +950,7 @@ class MusicService:
             if cand and not is_fallback_artwork(cand) and not is_unofficial_video_artwork(cand):
                 track.thumbnail = cand
             elif not track.is_live and not track.is_radio:
+                t_a = time.perf_counter()
                 official = await ArtworkService.resolve_official_artwork(
                     track.clean_title or track.title,
                     track.author or "",
@@ -866,10 +958,24 @@ class MusicService:
                     existing_thumb=None,
                     platform=track.platform or "youtube",
                 )
+                art_ref_ms = (time.perf_counter() - t_a) * 1000.0
                 if official and not is_fallback_artwork(official) and not is_unofficial_video_artwork(official):
                     track.thumbnail = official
                 elif is_unofficial_video_artwork(track.thumbnail):
                     track.thumbnail = None
+        timing["stream_url_ms"] = round((time.perf_counter() - t_ref_start) * 1000.0, 1)
+        timing["stream_url_source"] = "refresh_ytdlp"
+        timing["stream_artwork_ms"] = round(art_ref_ms, 1)
+        timing["stream_format_id"] = info.get("format_id")
+        timing["stream_abr"] = info.get("abr")
+        timing["stream_acodec"] = info.get("acodec")
+        timing["stream_asr"] = info.get("asr")
+        log.info(
+            f"[PlayTiming] step=stream_url source=refresh_ytdlp ydl_init={timing.get('stream_ydl_init_ms', 0.0)}ms "
+            f"ydl_extract={timing.get('stream_ydl_extract_ms', 0.0)}ms artwork_fallback={timing['stream_artwork_ms']}ms "
+            f"elapsed={timing['stream_url_ms']}ms fmt={info.get('format_id')} codec={info.get('acodec')} "
+            f"abr={info.get('abr')} asr={info.get('asr')}"
+        )
         return track.stream_url
 
     def create_audio_source(
@@ -878,8 +984,11 @@ class MusicService:
         volume: int = 100,
         seek_seconds: float = 0.0,
         on_first_frame: Optional[Callable[[], None]] = None,
+        on_first_buffered: Optional[Callable[[], None]] = None,
+        timing: Optional[Dict[str, Any]] = None,
     ) -> discord.AudioSource:
         """Constructs an FFmpeg-backed PCMVolumeTransformer with resilient streaming options and memory buffer."""
+        t_create = time.perf_counter()
         ffmpeg_bin = get_ffmpeg_path()
         before_options = (
             "-reconnect 1 "
@@ -899,15 +1008,30 @@ class MusicService:
             before_options = f"-ss {float(seek_seconds):.2f} " + before_options
         options = "-vn -ar 48000 -ac 2 -nostats -loglevel error"
 
+        t_ff = time.perf_counter()
         pcm = discord.FFmpegPCMAudio(
             track.stream_url,
             executable=ffmpeg_bin,
             before_options=before_options,
             options=options
         )
+        ffmpeg_spawn_ms = (time.perf_counter() - t_ff) * 1000.0
         vol_normalized = max(0.01, min(2.0, volume / 100.0))
         vol_transformed = discord.PCMVolumeTransformer(pcm, volume=vol_normalized)
-        return BufferedAudioSource(vol_transformed, buffer_size=150, on_first_frame=on_first_frame)
+        buffered = BufferedAudioSource(
+            vol_transformed,
+            buffer_size=150,
+            on_first_frame=on_first_frame,
+            on_first_buffered=on_first_buffered,
+        )
+        if timing is not None:
+            timing["ffmpeg_spawn_ms"] = round(ffmpeg_spawn_ms, 1)
+            timing["audio_source_created_at"] = t_create
+        log.info(
+            f"[PlayTiming] step=ffmpeg_spawn elapsed={ffmpeg_spawn_ms:.1f}ms "
+            f"probesize=1024k analyzeduration=2000000 vol={volume}% track={track.clean_title!r}"
+        )
+        return buffered
 
     async def start_radio_station(
         self,
