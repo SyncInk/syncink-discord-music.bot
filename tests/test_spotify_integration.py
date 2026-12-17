@@ -233,6 +233,11 @@ class TestSpotifyAuthAndDashboardIntegration(unittest.IsolatedAsyncioTestCase):
             "discriminator": "0001",
             "avatar": None
         }, {"access_token": "mock_token"})
+        from services.release_config import LEGAL_POLICY_VERSION
+        await db.execute(
+            "INSERT INTO user_legal_acceptances (discord_user_id, policy_version) VALUES ($1, $2) ON CONFLICT (discord_user_id) DO UPDATE SET policy_version = $2;",
+            user_id, LEGAL_POLICY_VERSION
+        )
 
         # Check status when not connected
         req = make_mocked_request("GET", "/api/spotify/status", headers={"Authorization": f"Bearer {session_id}"})
@@ -240,14 +245,14 @@ class TestSpotifyAuthAndDashboardIntegration(unittest.IsolatedAsyncioTestCase):
         data = json.loads(resp.text)
         self.assertFalse(data["connected"])
 
-        # Insert linked Spotify user
+        # Insert linked Spotify user (email not stored)
         await db.execute(
             """
             INSERT INTO spotify_users (discord_user_id, spotify_user_id, display_name, email, encrypted_refresh_token, scope)
-            VALUES ($1, $2, $3, $4, $5, $6)
-            ON CONFLICT (discord_user_id) DO UPDATE SET display_name = $3;
+            VALUES ($1, $2, $3, NULL, $4, $5)
+            ON CONFLICT (discord_user_id) DO UPDATE SET display_name = $3, email = NULL;
             """,
-            user_id, "spotify_user_999", "SpotifyRockstar", "rockstar@spotify.com", "enc_token", "user-read-private"
+            user_id, "spotify_user_999", "SpotifyRockstar", "enc_token", "user-read-private"
         )
         self.auth_mgr._user_tokens.pop(user_id, None)
 
@@ -256,6 +261,7 @@ class TestSpotifyAuthAndDashboardIntegration(unittest.IsolatedAsyncioTestCase):
         data2 = json.loads(resp2.text)
         self.assertTrue(data2["connected"])
         self.assertEqual(data2["display_name"], "SpotifyRockstar")
+        self.assertNotIn("email", data2)
 
         # Test disconnect
         disc_req = make_mocked_request("POST", "/api/spotify/disconnect", headers={"Authorization": f"Bearer {session_id}"})

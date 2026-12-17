@@ -412,9 +412,9 @@
     <div class="cta-banner">
       <div>
         <h2>Add SyncInk Radio to your Discord server</h2>
-        <p>Includes Connect, Speak, and Application Command permissions out of the box.</p>
+        <p>Requests only the 9 permissions SyncInk Radio needs: View Channels, Send Messages, Manage Messages, Embed Links, Read Message History, Use External Emojis, Connect, Speak, and Use Voice Activity.</p>
       </div>
-      <a href="https://discord.com/oauth2/authorize?client_id=1500567606648897819&permissions=8&scope=bot%20applications.commands" target="_blank" rel="noopener" class="btn-primary">
+      <a href="https://discord.com/oauth2/authorize?client_id=1500567606648897819&permissions=37055488&scope=bot%20applications.commands" target="_blank" rel="noopener" class="btn-primary">
         Invite SyncInk Radio
       </a>
     </div>
@@ -459,12 +459,53 @@
       <div class="step-card">
         <div class="step-head">
           <div class="step-num mono">4</div>
+          <h3>Audio Filters &amp; Phone Speaker Tuning</h3>
+        </div>
+        <p>Open <code>/filter</code> for 14 audio filters (plus Custom Studio sliders), <strong>Mobile Clarity</strong> for clearer phone speakers, or open the dashboard <strong>Filters</strong> tab for live mixing synced both ways.</p>
+        <div class="cmd-snippet mono">
+          <span>/filter</span>
+          <button class="btn-copy" onclick="copyCmd(this, '/filter')">Copy</button>
+        </div>
+      </div>
+
+      <div class="step-card">
+        <div class="step-head">
+          <div class="step-num mono">5</div>
           <h3>Link Spotify Playlists</h3>
         </div>
         <p>Connect your Spotify account safely using OAuth PKCE or paste public playlist URLs into Discord or My Library.</p>
         <div class="cmd-snippet mono">
           <span>/spotify connect</span>
           <button class="btn-copy" onclick="copyCmd(this, '/spotify connect')">Copy</button>
+        </div>
+      </div>
+
+      <div class="step-card">
+        <div class="step-head">
+          <div class="step-num mono">6</div>
+          <h3>Real-Time Synced Lyrics</h3>
+        </div>
+        <p>View live time-synced lyrics with line highlighting right on the dashboard player or search any song inside Discord.</p>
+        <div class="cmd-snippet mono">
+          <span>/lyrics</span>
+          <button class="btn-copy" onclick="copyCmd(this, '/lyrics')">Copy</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="cta-banner" style="flex-direction: column; align-items: stretch; gap: 12px; margin-bottom: 34px;">
+      <div>
+        <h2>Audio Filters, Headphones &amp; Phone Speaker Guide</h2>
+        <p style="margin-top: 4px;">Run <code>/filter</code> (no argument) to open the Discord panel, pass a preset name like <code>/filter mobile_clarity</code>, reset with <code>/filter off</code>, or tune sliders live in <code>/filter custom</code> and the dashboard <strong>Filters</strong> tab.</p>
+      </div>
+      <div class="steps-grid" style="margin-bottom: 0;">
+        <div class="step-card" style="padding: 16px;">
+          <h3 style="margin-bottom: 6px;">Headphone Presets ("Best with headphones")</h3>
+          <p style="margin-bottom: 0;"><strong>Spatial 8D</strong>, <strong>Concert Hall</strong>, <strong>Live Arena</strong>, <strong>Cinematic</strong>, and <strong>Slowed Reverie</strong> use stereo rotation, hall reverb, and wide stereo cues tailored for headphones or stereo setups.</p>
+        </div>
+        <div class="step-card" style="padding: 16px;">
+          <h3 style="margin-bottom: 6px;">Phone Speaker Listening (Mobile Clarity)</h3>
+          <p style="margin-bottom: 0;">The default (<strong>Off</strong>) plays natural 48 kHz sound protected by a post-volume limiter. On small phone speakers, switch to <strong>Mobile Clarity</strong> — it trims deep bass below 130 Hz, lifts vocal presence around 2.6 kHz, gently compresses dynamics, and stays mono-safe.</p>
         </div>
       </div>
     </div>
@@ -479,6 +520,7 @@
     <div class="cat-pills">
       <button class="cat-btn active" onclick="setCategory('all', this)">All</button>
       <button class="cat-btn" onclick="setCategory('playback', this)">Playback</button>
+      <button class="cat-btn" onclick="setCategory('filters', this)">Filters &amp; Audio</button>
       <button class="cat-btn" onclick="setCategory('radio', this)">Radio</button>
       <button class="cat-btn" onclick="setCategory('queue', this)">Queue &amp; Loop</button>
       <button class="cat-btn" onclick="setCategory('audia', this)">Audia AI</button>
@@ -539,10 +581,16 @@
             <td>Restarts the current track from the beginning.</td>
           </tr>
           <tr data-cat="playback">
-            <td><span class="cmd-name mono">/lyrics</span><span class="cmd-prefix mono">?lyrics, ?ly</span></td>
+            <td><span class="cmd-name mono">/lyrics</span><span class="cmd-prefix mono">?lyrics, ?ly, ?lyric</span></td>
             <td>Playback</td>
             <td class="mono">song (optional)</td>
             <td>Displays real-time synchronized lyrics with live active line tracking or searches any song.</td>
+          </tr>
+          <tr data-cat="filters">
+            <td><span class="cmd-name mono">/filter</span><span class="cmd-prefix mono">?filter, ?filters, ?eq</span></td>
+            <td>Filters &amp; Audio</td>
+            <td class="mono">preset (optional)</td>
+            <td>Opens the interactive filter panel, or applies 14 audio filters (including Mobile Clarity &amp; Spatial 8D), <code>off</code>, <code>custom</code> studio, or your saved presets (<code>user:&lt;name&gt;</code>). Syncs live with the web dashboard.</td>
           </tr>
           <tr data-cat="playback">
             <td><span class="cmd-name mono">/volume</span><span class="cmd-prefix mono">?volume, ?vol</span></td>
@@ -629,22 +677,34 @@
             <td>Generates a secure Spotify OAuth PKCE link to connect your library.</td>
           </tr>
           <tr data-cat="spotify">
-            <td><span class="cmd-name mono">/spotify add</span></td>
+            <td><span class="cmd-name mono">/spotify add</span><span class="cmd-prefix mono">?spotify add</span></td>
             <td>Spotify</td>
             <td class="mono">url</td>
-            <td>Saves a public Spotify playlist link into your synced library.</td>
+            <td>Saves a public Spotify playlist or album link into your synced library.</td>
           </tr>
           <tr data-cat="spotify">
-            <td><span class="cmd-name mono">/spotify status</span></td>
+            <td><span class="cmd-name mono">/spotify mytop</span></td>
+            <td>Spotify</td>
+            <td class="mono">action (optional)</td>
+            <td>Queues or lists your top tracks directly from your connected Spotify account.</td>
+          </tr>
+          <tr data-cat="spotify">
+            <td><span class="cmd-name mono">/spotify playlists</span></td>
+            <td>Spotify</td>
+            <td class="mono">—</td>
+            <td>Opens an interactive picker for playlists in your linked Spotify library.</td>
+          </tr>
+          <tr data-cat="spotify">
+            <td><span class="cmd-name mono">/spotify status</span><span class="cmd-prefix mono">?spotify status</span></td>
             <td>Spotify</td>
             <td class="mono">—</td>
             <td>Shows your linked Spotify account status and synced playlists.</td>
           </tr>
           <tr data-cat="spotify">
-            <td><span class="cmd-name mono">/spotify disconnect</span></td>
+            <td><span class="cmd-name mono">/spotify disconnect</span><span class="cmd-prefix mono">?spotify disconnect</span></td>
             <td>Spotify</td>
             <td class="mono">—</td>
-            <td>Removes saved Spotify OAuth tokens cleanly from the database.</td>
+            <td>Removes your Spotify OAuth tokens and saved Spotify playlists cleanly from the database.</td>
           </tr>
           <tr data-cat="spotify">
             <td><span class="cmd-name mono">/help</span><span class="cmd-prefix mono">?help</span></td>

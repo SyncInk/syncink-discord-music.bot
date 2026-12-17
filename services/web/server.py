@@ -88,6 +88,12 @@ class UnifiedWebServer:
         _route("POST", "/api/auth/demo", DashboardAPI.handle_demo_auth)
         _route("GET", "/api/user/preferences", DashboardAPI.handle_get_preferences)
         _route("POST", "/api/user/preferences", DashboardAPI.handle_update_preferences)
+        _route("POST", "/api/user/data", DashboardAPI.handle_delete_all_user_data)
+        _route("DELETE", "/api/user/data", DashboardAPI.handle_delete_all_user_data)
+        _route("GET", "/api/whats-new", DashboardAPI.handle_get_whats_new)
+        _route("POST", "/api/whats-new/seen", DashboardAPI.handle_mark_whats_new_seen)
+        _route("POST", "/api/legal/accept", DashboardAPI.handle_accept_legal)
+        _route("POST", "/api/legal/decline", DashboardAPI.handle_decline_legal)
 
         # 3. Servers & Playback Control API
         _route("GET", "/api/servers", DashboardAPI.handle_get_servers)

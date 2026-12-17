@@ -293,15 +293,16 @@
   <main>
     <div class="doc-tag mono">Knowledge Base</div>
     <h1>Frequently Asked Questions</h1>
-    <p class="subtitle">Answers to common questions about audio playback, worldwide radio, Audia AI, and Spotify linking.</p>
+    <p class="subtitle">Answers to common questions about audio playback, sound filters, Custom Studio, worldwide radio, Audia AI, and Spotify linking.</p>
 
     <div class="search-wrap">
       <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-      <input type="text" id="faq-search" class="search-input" placeholder="Search FAQ (e.g. unblock artist, Spotify, history, 24/7)…" oninput="filterFaq()">
+      <input type="text" id="faq-search" class="search-input" placeholder="Search FAQ (e.g. filter, Mobile Clarity, headphones, Spotify, delete data)…" oninput="filterFaq()">
     </div>
 
     <div class="cat-pills">
       <button class="cat-btn active" onclick="setCat('all', this)">All</button>
+      <button class="cat-btn" onclick="setCat('filters', this)">Filters &amp; Audio</button>
       <button class="cat-btn" onclick="setCat('audia', this)">Audia AI</button>
       <button class="cat-btn" onclick="setCat('radio', this)">Music &amp; Radio</button>
       <button class="cat-btn" onclick="setCat('dashboard', this)">Dashboard &amp; Spotify</button>
@@ -309,7 +310,39 @@
     </div>
 
     <div class="faq-list" id="faq-list">
-      <div class="faq-item open" data-cat="audia">
+      <div class="faq-item open" data-cat="filters">
+        <button class="faq-q" onclick="toggleFaq(this)">
+          <span>How do I use /filter and what presets are built in?</span>
+          <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div class="faq-a">
+          Run <code>/filter</code> (or <code>?filter</code>, <code>?filters</code>, <code>?eq</code>) in Discord with no argument to open the interactive control panel, run <code>/filter &lt;preset&gt;</code> with autocomplete, use <code>/filter off</code> to return to clean default audio, or click presets directly inside the <strong>Filters</strong> tab on the web dashboard.<br><br>
+          All 14 audio filters: <strong>Mobile Clarity</strong>, <strong>Spatial 8D</strong>, <strong>Concert Hall</strong>, <strong>Live Arena</strong>, <strong>Studio Master</strong>, <strong>Deep Bass</strong>, <strong>Crystal Vocals</strong>, <strong>Vocal Reduction</strong>, <strong>Lo-Fi Lounge</strong>, <strong>Nightfall</strong>, <strong>Slowed Reverie</strong>, <strong>Vintage Vinyl</strong>, <strong>Cinematic</strong>, and <strong>Underwater</strong> — plus <strong>Off</strong> (no filter) and <strong>Custom Studio</strong>.
+        </div>
+      </div>
+
+      <div class="faq-item" data-cat="filters">
+        <button class="faq-q" onclick="toggleFaq(this)">
+          <span>How does Custom Audio Studio work, and does it sync between Discord and the dashboard?</span>
+          <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div class="faq-a">
+          Custom Audio Studio (<code>/filter custom</code> or the <strong>Custom</strong> section in the dashboard <strong>Filters</strong> tab) gives you 8 controls in three groups: <strong>Tone</strong> (Bass -12 to +12 dB, Mid -12 to +12 dB, Treble -12 to +12 dB), <strong>Time</strong> (Speed 0.75x to 1.40x, Pitch 0.75x to 1.35x), and <strong>Space</strong> (8D Rotation 0.0 to 1.0, Reverb 0.0 to 1.0, Stereo Width -1.0 to +1.0). Changes apply when you release a slider, double-tap/double-click resets an individual control, and saved presets can be loaded or deleted across both Discord and Web. Active filters sync in real time both ways between Discord and the dashboard (following server DJ role or voice listener permissions; speed/pitch are disabled on live radio streams to avoid buffering).
+        </div>
+      </div>
+
+      <div class="faq-item" data-cat="filters">
+        <button class="faq-q" onclick="toggleFaq(this)">
+          <span>Which filters work best with headphones vs. phone speakers?</span>
+          <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div class="faq-a">
+          <strong>Best with headphones:</strong> <strong>Spatial 8D</strong>, <strong>Concert Hall</strong>, <strong>Live Arena</strong>, <strong>Cinematic</strong>, and <strong>Slowed Reverie</strong> rely on stereo panning, reverb decay, and spatial width, so they sound noticeably better on headphones or earbuds.<br><br>
+          <strong>Phone speakers:</strong> Use <strong>Mobile Clarity</strong> (<code>/filter mobile_clarity</code> or Filters → Enhance). It cuts sub-bass below 130 Hz that small phone speakers cannot reproduce cleanly, gently lifts vocals around 2.6 kHz, applies light compression, and stays mono-safe. Even with filters <strong>Off</strong>, SyncInk Radio runs a post-volume limiter so boosting volume above 100% stays free of harsh clipping.
+        </div>
+      </div>
+
+      <div class="faq-item" data-cat="audia">
         <button class="faq-q" onclick="toggleFaq(this)">
           <span>How do I unblock an artist I previously blocked?</span>
           <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
@@ -356,6 +389,16 @@
         </button>
         <div class="faq-a">
           Yes. Connect Spotify via <code>/spotify connect</code> or the My Library tab, or use <strong>Import Playlist</strong> in My Library to import any public Spotify or YouTube Music playlist URL directly into a custom dashboard playlist.
+        </div>
+      </div>
+
+      <div class="faq-item" data-cat="dashboard">
+        <button class="faq-q" onclick="toggleFaq(this)">
+          <span>How do I delete all my personal account data from SyncInk Radio?</span>
+          <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div class="faq-a">
+          Open the gear icon (<strong>Settings &amp; Preferences</strong>) in the top bar of the dashboard, click <strong>Delete All My Data</strong>, and type <code>DELETE</code> in the confirmation window. This immediately deletes your favorites, playlists, listening history, saved custom presets, preferences, policy acceptance records, Spotify tokens/saved playlists, sessions, and Audia AI taste profile. You can also request manual deletion anytime at <a href="mailto:support@syncink.site" style="color: var(--accent-soft); text-decoration: none;">support@syncink.site</a> or via the Support Server (completed within 30 days).
         </div>
       </div>
 

@@ -86,6 +86,11 @@ class TestWebDashboardFilters(AioHTTPTestCase):
             {"id": str(uid), "username": username},
             {"access_token": f"tok_{uid}", "expires_in": 3600},
         )
+        from services.release_config import LEGAL_POLICY_VERSION
+        await db.execute(
+            "INSERT INTO user_legal_acceptances (discord_user_id, policy_version) VALUES ($1, $2) ON CONFLICT (discord_user_id) DO UPDATE SET policy_version = $2;",
+            int(uid), LEGAL_POLICY_VERSION,
+        )
         return sid, {"Cookie": f"syncink_session={sid}"}
 
     async def test_catalog_grouping_routes_and_svg_assets(self):

@@ -184,12 +184,12 @@ class TestLiveWebServer(AioHTTPTestCase):
         from services.web.auth import DashboardAuthManager
         auth_mgr = DashboardAuthManager.get_instance()
 
-        # Create session for user A (not a member of guild 999111222)
+        # Create session for user A (not a member of guild 999111222) and accept Terms
         user_a = {"id": "123450001", "username": "UserA"}
         token_a = {"access_token": "token_a", "expires_in": 3600}
         session_a = await auth_mgr.create_session(user_a, token_a)
-
         headers_a = {"Cookie": f"syncink_session={session_a}"}
+        await self.client.request("POST", "/api/legal/accept", headers=headers_a, json={"accepted": True})
 
         # User A requests /api/servers -> 200 OK but 0 servers (because User A is not in 999111222)
         resp_a_servers = await self.client.request("GET", "/api/servers", headers=headers_a)
@@ -276,6 +276,7 @@ class TestLiveWebServer(AioHTTPTestCase):
         uid = int(uid_str)
         session_id = await auth_mgr.create_session({"id": uid_str, "username": "PosterTester"}, {"access_token": "tok", "expires_in": 3600})
         headers = {"Cookie": f"syncink_session={session_id}"}
+        await self.client.request("POST", "/api/legal/accept", headers=headers, json={"accepted": True})
         expected_poster = "https://is1-ssl.mzstatic.com/image/thumb/Music/600x600bb.jpg"
 
         ArtworkService._cache.clear()
@@ -316,6 +317,7 @@ class TestLiveWebServer(AioHTTPTestCase):
         uid = int(uid_str)
         session_id = await auth_mgr.create_session({"id": uid_str, "username": "BlockTester"}, {"access_token": "tok", "expires_in": 3600})
         headers = {"Cookie": f"syncink_session={session_id}"}
+        await self.client.request("POST", "/api/legal/accept", headers=headers, json={"accepted": True})
 
         try:
             # 1. Block artist via API
@@ -412,12 +414,20 @@ class TestLiveWebServer(AioHTTPTestCase):
                 self.assertEqual(len(data["lines"]), 2)
                 self.assertEqual(data["lines"][0]["text"], "First glowing lyric line")
 
-        # Demo Radio Guild reports live radio safely without faking lyrics
-        r_radio = await self.client.request("GET", "/api/lyrics?guild_id=110000000000000002")
+        # Demo Radio Guild requires authentication + accepted Terms before exposing playback state
+        r_radio_guest = await self.client.request("GET", "/api/lyrics?guild_id=110000000000000002")
+        self.assertEqual(r_radio_guest.status, 401)
+        demo_res = await self.client.request("POST", "/api/auth/demo")
+        self.assertEqual(demo_res.status, 200)
+        demo_cookie = demo_res.cookies.get("syncink_session").value
+        demo_hdrs = {"Cookie": f"syncink_session={demo_cookie}"}
+        await self.client.request("POST", "/api/legal/accept", headers=demo_hdrs, json={"accepted": True})
+        r_radio = await self.client.request("GET", "/api/lyrics?guild_id=110000000000000002", headers=demo_hdrs)
         self.assertEqual(r_radio.status, 200)
         radio_data = await r_radio.json()
         self.assertTrue(radio_data.get("is_radio"))
         self.assertFalse(radio_data.get("found"))
+        await self.client.request("POST", "/api/auth/logout", headers=demo_hdrs)
 
         # Real guild without authentication & without explicit title rejects with 401
         r_unauth = await self.client.request("GET", "/api/lyrics?guild_id=999111222")
@@ -449,6 +459,7 @@ class TestLiveWebServer(AioHTTPTestCase):
         owner_user = {"id": "111222333", "username": "OwnerUser"}
         session_id = await auth_mgr.create_session(owner_user, {"access_token": "tok_owner", "expires_in": 3600})
         headers = {"Cookie": f"syncink_session={session_id}"}
+        await self.client.request("POST", "/api/legal/accept", headers=headers, json={"accepted": True})
 
         bot = self.app["bot"]
         guild = bot.get_guild(999111222)

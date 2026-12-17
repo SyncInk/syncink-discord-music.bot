@@ -226,6 +226,16 @@
         <span class="nav-label truncate">Terms of Use</span>
       </a>
 
+      <button type="button" onclick="openWhatsNewModal({ manual: true })" id="btn-sidebar-whats-new" title="What's New" class="sidebar-link w-full text-left group flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium whitespace-nowrap border border-transparent transition-[background-color,color,border-color] duration-150 text-[#B8B7C7] hover:text-white hover:bg-brand-surface cursor-pointer">
+        <span class="nav-icon w-5 h-5 flex items-center justify-center shrink-0 text-[#8E8EA0] group-hover:text-brand-secondary transition-colors">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14.5 7.5a4.5 4.5 0 1 0-9 0c0 4.5-2 5.75-2 5.75h13s-2-1.25-2-5.75z"/>
+            <path d="M8.6 15.75a1.65 1.65 0 0 0 2.8 0"/>
+          </svg>
+        </span>
+        <span class="nav-label truncate">What's New</span>
+      </button>
+
       <a href="https://discord.gg/PmxfJwmQuB" target="_blank" rel="noopener" title="Support Server (Discord)" class="sidebar-link group flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium whitespace-nowrap border border-transparent transition-[background-color,color,border-color] duration-150 text-[#B8B7C7] hover:text-white hover:bg-[#5865F2]/15">
         <span class="nav-icon w-5 h-5 flex items-center justify-center shrink-0 text-[#7984F5] group-hover:text-white transition-colors">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
@@ -372,6 +382,12 @@
         </span>
         <span>Terms of Use</span>
       </a>
+      <button type="button" onclick="toggleMobileMenu(); openWhatsNewModal({ manual: true });" id="btn-mobile-whats-new" class="sidebar-link w-full text-left flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium whitespace-nowrap border border-transparent text-[#D0CFD9] hover:text-white hover:bg-brand-surface cursor-pointer">
+        <span class="nav-icon w-5 h-5 flex items-center justify-center shrink-0 text-[#9E9EAD]">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 7.5a4.5 4.5 0 1 0-9 0c0 4.5-2 5.75-2 5.75h13s-2-1.25-2-5.75z"/><path d="M8.6 15.75a1.65 1.65 0 0 0 2.8 0"/></svg>
+        </span>
+        <span>What's New</span>
+      </button>
       <a href="https://discord.gg/PmxfJwmQuB" target="_blank" rel="noopener" class="sidebar-link flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium whitespace-nowrap border border-transparent text-[#D0CFD9] hover:text-white hover:bg-[#5865F2]/20">
         <span class="nav-icon w-5 h-5 flex items-center justify-center shrink-0 text-[#7984F5]">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
@@ -381,7 +397,7 @@
 
       <!-- Mobile Bot Invite CTA -->
       <div class="pt-3 pb-2 border-t border-brand-border/25 mt-2">
-        <a href="https://discord.com/oauth2/authorize?client_id=1500567606648897819&permissions=8&scope=bot%20applications.commands" target="_blank" rel="noopener" class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-brand-secondary bg-brand-primary/15 border border-brand-primary/30 hover:bg-brand-primary/25 transition-colors">
+        <a href="https://discord.com/oauth2/authorize?client_id=1500567606648897819&permissions=37055488&scope=bot%20applications.commands" target="_blank" rel="noopener" class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-brand-secondary bg-brand-primary/15 border border-brand-primary/30 hover:bg-brand-primary/25 transition-colors">
           <i data-lucide="plus-circle" class="w-4 h-4 text-brand-secondary"></i>
           <span>Invite Bot to Server</span>
         </a>
@@ -421,7 +437,7 @@
           <div id="server-dropdown" class="hidden absolute top-full left-0 mt-2 w-72 bg-[#191820] border border-brand-border/60 rounded-2xl shadow-2xl p-2 z-[100]">
             <div class="p-2 border-b border-brand-border/30 mb-1 flex items-center justify-between">
               <span class="text-xs font-semibold text-[#9E9EAD]">Connected Servers</span>
-              <a href="https://discord.com/oauth2/authorize?client_id=1500567606648897819&permissions=8&scope=bot%20applications.commands" target="_blank" class="text-xs text-brand-secondary hover:underline flex items-center gap-1">
+              <a href="https://discord.com/oauth2/authorize?client_id=1500567606648897819&permissions=37055488&scope=bot%20applications.commands" target="_blank" class="text-xs text-brand-secondary hover:underline flex items-center gap-1">
                 <i data-lucide="plus" class="w-3.5 h-3.5"></i> Add Bot
               </a>
             </div>
@@ -435,7 +451,7 @@
       <!-- Right Header Actions (Invite + Preferences + Discord User Login) -->
       <div class="flex items-center gap-2 sm:gap-3">
         <!-- Invite SyncInk Bot CTA -->
-        <a href="https://discord.com/oauth2/authorize?client_id=1500567606648897819&permissions=8&scope=bot%20applications.commands" target="_blank" class="hidden lg:inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold text-brand-secondary bg-brand-primary/10 border border-brand-primary/30 hover:bg-brand-primary/20 transition-all">
+        <a href="https://discord.com/oauth2/authorize?client_id=1500567606648897819&permissions=37055488&scope=bot%20applications.commands" target="_blank" class="hidden lg:inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold text-brand-secondary bg-brand-primary/10 border border-brand-primary/30 hover:bg-brand-primary/20 transition-all">
           <i data-lucide="plus-circle" class="w-4 h-4"></i> Invite Bot
         </a>
 
@@ -1136,7 +1152,7 @@
             </h2>
             <p class="text-xs text-[#9E9EAD]">Manage bot settings, configure DJ roles, and set dedicated music channels.</p>
           </div>
-          <a href="https://discord.com/oauth2/authorize?client_id=1500567606648897819&permissions=8&scope=bot%20applications.commands" target="_blank" class="px-4 py-2 rounded-xl text-xs font-bold bg-brand-primary/20 text-brand-secondary hover:bg-brand-primary hover:text-white transition-all flex items-center gap-1.5">
+          <a href="https://discord.com/oauth2/authorize?client_id=1500567606648897819&permissions=37055488&scope=bot%20applications.commands" target="_blank" class="px-4 py-2 rounded-xl text-xs font-bold bg-brand-primary/20 text-brand-secondary hover:bg-brand-primary hover:text-white transition-all flex items-center gap-1.5">
             <i data-lucide="plus" class="w-4 h-4"></i> Add to Server
           </a>
         </div>
@@ -1813,6 +1829,21 @@
             </div>
           </div>
         </div>
+
+        <!-- Account Data & Deletion Controls -->
+        <div id="pref-delete-data-section" class="pt-3 border-t border-brand-border/20">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl bg-rose-950/20 border border-rose-500/25">
+            <div>
+              <p class="text-xs font-bold text-rose-200">Account Data &amp; Privacy</p>
+              <p id="pref-delete-data-note" class="text-[11px] text-[#B8B7C7] mt-0.5 leading-relaxed">
+                Delete your saved playlists, favorites, history, presets, Spotify link, and AI taste profile.
+              </p>
+            </div>
+            <button type="button" id="btn-open-delete-data" onclick="openDeleteAccountDataModal()" class="shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-600/20 text-rose-200 border border-rose-500/40 hover:bg-rose-600 hover:text-white transition-all disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer">
+              Delete All My Data
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="pt-3 flex justify-end gap-2 border-t border-brand-border/30">
@@ -2035,10 +2066,133 @@
     </div>
   </div>
 
+  <!-- Terms of Use & Privacy Policy Acceptance Modal (Required After Sign-In) -->
+  <div id="modal-legal-consent" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="legal-consent-title" aria-describedby="legal-consent-desc">
+    <div class="modal-content modal-compact p-5 sm:p-6 space-y-4 max-w-md" onclick="event.stopPropagation()">
+      <div class="pb-3 border-b border-brand-border/30 flex items-start justify-between gap-3">
+        <div>
+          <p id="legal-consent-version" class="text-[11px] font-medium text-brand-secondary">Policy version 2026-12-17</p>
+          <h2 id="legal-consent-title" class="text-lg font-bold text-white mt-0.5">Review &amp; Accept Our Policies</h2>
+        </div>
+      </div>
+
+      <p id="legal-consent-desc" class="text-xs sm:text-[13px] text-[#C8C7D6] leading-relaxed">
+        Before using your SyncInk Radio dashboard, playlists, filters, or server controls, please review and agree to our Terms of Use and Privacy Policy.
+      </p>
+
+      <div class="grid grid-cols-2 gap-2.5">
+        <a href="/terms" data-route-link="terms" target="_blank" rel="noopener" class="flex items-center justify-between px-3 py-2.5 rounded-xl bg-[#14131a] border border-brand-border/50 hover:border-brand-primary/70 text-xs font-semibold text-white transition-colors">
+          <span>Terms of Use</span>
+          <i data-lucide="external-link" class="w-3.5 h-3.5 text-brand-secondary shrink-0"></i>
+        </a>
+        <a href="/privacy" data-route-link="privacy" target="_blank" rel="noopener" class="flex items-center justify-between px-3 py-2.5 rounded-xl bg-[#14131a] border border-brand-border/50 hover:border-brand-primary/70 text-xs font-semibold text-white transition-colors">
+          <span>Privacy Policy</span>
+          <i data-lucide="external-link" class="w-3.5 h-3.5 text-brand-secondary shrink-0"></i>
+        </a>
+      </div>
+
+      <label for="legal-consent-checkbox" class="flex items-start gap-3 p-3 rounded-xl bg-[#14131a] border border-brand-border/40 cursor-pointer select-none">
+        <input type="checkbox" id="legal-consent-checkbox" class="mt-0.5 w-4 h-4 rounded accent-[#8b5cf6] shrink-0" onchange="onLegalCheckboxChange()">
+        <span class="text-xs text-[#E4E3F0] leading-relaxed">
+          I agree to the <a href="/terms" data-route-link="terms" target="_blank" rel="noopener" class="text-brand-secondary underline hover:text-white">Terms of Use</a> and <a href="/privacy" data-route-link="privacy" target="_blank" rel="noopener" class="text-brand-secondary underline hover:text-white">Privacy Policy</a>.
+        </span>
+      </label>
+
+      <div id="legal-consent-error" class="hidden text-xs text-rose-300 bg-rose-950/40 border border-rose-500/35 rounded-xl px-3 py-2"></div>
+
+      <div class="pt-3 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t border-brand-border/30">
+        <button type="button" id="btn-legal-decline" onclick="declineLegalPolicies()" class="w-full sm:w-auto px-4 py-2.5 rounded-xl text-xs font-semibold text-[#C8C7D6] bg-brand-surface border border-brand-border/40 hover:text-white hover:border-rose-400/50 transition-colors cursor-pointer">
+          Decline &amp; Sign Out
+        </button>
+        <button type="button" id="btn-legal-accept" onclick="acceptLegalPolicies()" disabled class="w-full sm:w-auto px-5 py-2.5 rounded-xl text-xs font-bold bg-brand-primary text-white hover:bg-purple-600 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer">
+          Continue to Dashboard
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- What's New Release Modal -->
+  <div id="modal-whats-new" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="whats-new-title" onclick="handleWhatsNewBackdropClick(event)">
+    <div class="modal-content modal-compact p-5 sm:p-6 space-y-4 max-w-md" onclick="event.stopPropagation()">
+      <div class="flex items-start justify-between gap-3 pb-3 border-b border-brand-border/30">
+        <div>
+          <p id="whats-new-version-label" class="text-[11px] font-semibold text-brand-secondary">Version 2.6.0</p>
+          <h2 id="whats-new-title" class="text-lg font-bold text-white mt-0.5">What's New in SyncInk Radio</h2>
+        </div>
+        <button type="button" id="btn-whats-new-close-x" onclick="closeWhatsNewModal()" class="text-[#9E9EAD] hover:text-white p-1 rounded-lg cursor-pointer" aria-label="Close What's New">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <p id="whats-new-subtitle" class="text-xs text-[#C8C7D6] leading-relaxed">
+        Control sound filters from Discord or the dashboard, save custom presets, and manage your privacy in one place.
+      </p>
+
+      <ul id="whats-new-items-list" class="space-y-2.5">
+        <!-- Populated from release_config payload -->
+      </ul>
+
+      <div class="pt-3 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t border-brand-border/30">
+        <button type="button" id="btn-whats-new-close" onclick="closeWhatsNewModal()" class="w-full sm:w-auto px-4 py-2.5 rounded-xl text-xs font-semibold text-[#C8C7D6] bg-brand-surface border border-brand-border/40 hover:text-white transition-colors cursor-pointer">
+          Close
+        </button>
+        <button type="button" id="btn-whats-new-try-filters" onclick="tryFiltersFromWhatsNew()" class="w-full sm:w-auto px-5 py-2.5 rounded-xl text-xs font-bold bg-brand-primary text-white hover:bg-purple-600 transition-colors cursor-pointer">
+          Try filters
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Second Confirmation Modal: Delete All My Data -->
+  <div id="modal-delete-account-data" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="delete-data-title" onclick="handleDeleteDataBackdropClick(event)">
+    <div class="modal-content modal-compact p-5 sm:p-6 space-y-4 max-w-md border border-rose-500/40" onclick="event.stopPropagation()">
+      <div class="flex items-start justify-between gap-3 pb-3 border-b border-brand-border/30">
+        <div>
+          <p class="text-[11px] font-semibold text-rose-300">Permanent Action</p>
+          <h2 id="delete-data-title" class="text-lg font-bold text-white mt-0.5">Delete All My Data</h2>
+        </div>
+        <button type="button" onclick="closeDeleteAccountDataModal()" class="text-[#9E9EAD] hover:text-white p-1 rounded-lg cursor-pointer" aria-label="Cancel deletion">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <div class="space-y-2.5 text-xs text-[#C8C7D6] leading-relaxed">
+        <p>This permanently deletes your SyncInk Radio account data right away:</p>
+        <ul class="list-disc pl-4 space-y-1 text-[11px] text-[#E4E3F0]">
+          <li>Favorites, playlists, and listening history</li>
+          <li>Saved custom filter presets and preferences</li>
+          <li>Spotify link, saved Spotify playlists, and policy agreement</li>
+          <li>Audia AI taste profile, blocked artists, and active sessions</li>
+        </ul>
+        <p class="text-[11px] text-[#9E9EAD] bg-[#14131a] border border-brand-border/40 rounded-xl p-2.5">
+          Server settings stay with each Discord server, and a song already playing finishes without your name. Need help? Email <a href="mailto:support@syncink.site" class="text-brand-secondary underline">support@syncink.site</a> or ask in our Discord Support Server (manual requests finished within 30 days).
+        </p>
+      </div>
+
+      <div>
+        <label for="delete-data-confirm-input" class="block text-[11px] font-semibold text-rose-200 mb-1.5">
+          Type <span class="font-mono bg-rose-950/60 px-1.5 py-0.5 rounded border border-rose-500/40 text-white">DELETE</span> to confirm
+        </label>
+        <input type="text" id="delete-data-confirm-input" autocomplete="off" spellcheck="false" placeholder="Type DELETE" oninput="onDeleteConfirmInput()" class="w-full bg-[#14131a] border border-rose-500/40 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-rose-400">
+      </div>
+
+      <div id="delete-data-error" class="hidden text-xs text-rose-300 bg-rose-950/40 border border-rose-500/35 rounded-xl px-3 py-2"></div>
+
+      <div class="pt-3 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t border-brand-border/30">
+        <button type="button" id="btn-cancel-delete-data" onclick="closeDeleteAccountDataModal()" class="w-full sm:w-auto px-4 py-2.5 rounded-xl text-xs font-semibold text-[#C8C7D6] bg-brand-surface border border-brand-border/40 hover:text-white transition-colors cursor-pointer">
+          Keep My Data
+        </button>
+        <button type="button" id="btn-confirm-delete-data" onclick="confirmDeleteAllUserData()" disabled class="w-full sm:w-auto px-5 py-2.5 rounded-xl text-xs font-bold bg-rose-600 text-white hover:bg-rose-500 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer">
+          Confirm Delete All Data
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification Container -->
   <div id="toast-container"></div>
 
   <!-- Main Client Application Logic -->
-  <script src="static/app.js?v=3.7.0"></script>
+  <script src="static/app.js?v=3.8.0"></script>
 </body>
 </html>

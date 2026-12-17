@@ -539,6 +539,46 @@ body.is-authenticated #demo-mode-btn {
   }
 }
 
+#modal-legal-consent,
+#modal-whats-new,
+#modal-delete-account-data {
+  z-index: 10020;
+}
+
+.modal-compact {
+  max-width: min(460px, calc(100vw - 24px));
+  max-height: calc(100svh - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+}
+
+@media (max-width: 420px) {
+  .modal-backdrop {
+    padding: 12px;
+    align-items: center;
+  }
+  #modal-legal-consent,
+#modal-whats-new,
+#modal-delete-account-data {
+  z-index: 10020;
+}
+
+.modal-compact {
+    border-radius: 18px;
+  }
+}
+
+#modal-legal-consent input[type="checkbox"]:focus-visible,
+#modal-legal-consent button:focus-visible,
+#modal-legal-consent a:focus-visible,
+#modal-whats-new button:focus-visible,
+#modal-delete-account-data button:focus-visible,
+#modal-delete-account-data input:focus-visible,
+#modal-delete-account-data a:focus-visible {
+  outline: 2px solid #a78bfa;
+  outline-offset: 2px;
+}
+
 #player-progress-bar-mobile {
   border-radius: 999px;
   background: linear-gradient(90deg, var(--cover-primary), var(--cover-secondary));

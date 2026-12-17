@@ -292,7 +292,7 @@
   <main>
     <div class="doc-tag">Official Legal Document</div>
     <h1>Privacy Policy</h1>
-    <p class="meta">Last updated: November 26, 2026 • Effective immediately</p>
+    <p class="meta">Last updated: December 17, 2026 • Policy version 2026-12-17 • Effective immediately</p>
 
     <div class="summary-card">
       <h2>
@@ -302,15 +302,15 @@
       <ul>
         <li>
           <svg class="check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-          <span><strong>Zero Voice Recording:</strong> SyncInk Radio never captures, records, or analyzes Discord voice channel conversations. Audio playback only transmits outbound media streams.</span>
+          <span><strong>Zero Voice Recording:</strong> SyncInk Radio never captures, records, or analyzes Discord voice channel conversations and does not keep audio files on disk.</span>
         </li>
         <li>
           <svg class="check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-          <span><strong>Minimal Data Footprint:</strong> Only IDs and preferences needed for playback queues, server configuration, radio favorites, and Audia AI taste customization are stored.</span>
+          <span><strong>Minimal Account Data:</strong> Only IDs, server settings, audio filter presets, library items, and playback signals needed to run SyncInk Radio are stored. We never collect or store your Spotify email.</span>
         </li>
         <li>
           <svg class="check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-          <span><strong>Direct User Control:</strong> Enable private listening mode, unblock/block artists, unlink Spotify, or clear your entire history directly from the dashboard or Discord commands.</span>
+          <span><strong>Self-Service Deletion:</strong> Clear listening history, disconnect Spotify (including saved Spotify playlists), or wipe your entire account using <strong>Delete All My Data</strong> in Preferences.</span>
         </li>
         <li>
           <svg class="check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
@@ -321,56 +321,86 @@
 
     <div class="toc-bar" aria-label="Section shortcuts">
       <a class="toc-link" href="#privacy-scope">1. Scope</a>
-      <a class="toc-link" href="#privacy-data">2. Data Processed</a>
-      <a class="toc-link" href="#privacy-voice">3. Voice Audio</a>
-      <a class="toc-link" href="#privacy-thirdparty">4. Third Parties</a>
-      <a class="toc-link" href="#privacy-controls">5. Your Controls</a>
-      <a class="toc-link" href="#privacy-contact">6. Contact</a>
+      <a class="toc-link" href="#privacy-data">2. Data Collected</a>
+      <a class="toc-link" href="#privacy-cookies">3. Cookies &amp; Storage</a>
+      <a class="toc-link" href="#privacy-retention">4. Retention &amp; Logs</a>
+      <a class="toc-link" href="#privacy-thirdparty">5. Third Parties</a>
+      <a class="toc-link" href="#privacy-security">6. Security</a>
+      <a class="toc-link" href="#privacy-controls">7. Deletion &amp; Controls</a>
+      <a class="toc-link" href="#privacy-contact">8. Contact</a>
     </div>
 
     <section id="privacy-scope">
-      <h2>1. Scope & Service Identity</h2>
-      <p>SyncInk Radio ("we", "us") operates the <strong>SyncInk Radio Discord Bot</strong> (Application ID: <code>1500567606648897819</code>), the <strong>Audia AI Recommendation Engine</strong>, and the <strong>SyncInk Radio Web Dashboard</strong> (<a href="https://syncink.site" class="inline-link">syncink.site</a>). This policy explains what data is processed and how you control it.</p>
+      <h2>1. Scope &amp; Service Identity</h2>
+      <p>SyncInk Radio ("we", "us") operates the <strong>SyncInk Radio Discord Bot</strong> (Application ID: <code>1500567606648897819</code>), the <strong>Audia AI Engine</strong>, and the <strong>SyncInk Radio Web Dashboard</strong> (<a href="https://syncink.site" class="inline-link">syncink.site</a>). This policy explains what information is stored, how long it is kept, and how to delete it.</p>
     </section>
 
     <section id="privacy-data">
-      <h2>2. Information We Process</h2>
+      <h2>2. Information We Store</h2>
       <ul>
-        <li><strong>Discord Identifiers:</strong> Discord User ID, username, display avatar hash, Guild (Server) ID, and target voice/text channel IDs when invoking commands or signing in via Discord OAuth2.</li>
-        <li><strong>Queue & Guild Preferences:</strong> Configured guild music channels, default/max volume levels, 24/7 persistence toggles, saved favorites, and user-created playlists.</li>
-        <li><strong>Listening History & Audia AI Taste Profile:</strong> Requested tracks, played radio stations, likes/dislikes, skip signals, and blocked artists used to personalize your History, Analytics, and AutoPlay queue (disabled immediately when Private Listening mode is active).</li>
-        <li><strong>Spotify Account Linking (Optional):</strong> When linking Spotify via OAuth2 PKCE, authorization tokens and selected public playlist IDs are stored strictly to import playlists upon request. We never access passwords or billing credentials.</li>
+        <li><strong>Discord Account &amp; Session Identifiers:</strong> Your Discord User ID, username, discriminator, avatar hash, and active Discord OAuth tokens stored in server-side sessions (<code>user_sessions</code>) when you sign into the dashboard, plus target Guild (Server) IDs and channel IDs during playback commands.</li>
+        <li><strong>Server Configurations (Owned by Discord Servers):</strong> Per-server settings (<code>guild_settings</code>) including music/voice channel bindings, DJ role ID, max volume, AutoPlay toggle, 24/7 mode, announcements/notifications, server language, preferred radio country, active audio filter preset, and active custom filter parameters.</li>
+        <li><strong>User Preferences &amp; Saved Filter Presets:</strong> Personal dashboard settings (<code>user_preferences</code>: timezone, language, private listening toggle, theme, and the last dismissed What's New version) and your saved Custom Audio Studio presets (<code>user_filter_presets</code>: preset name and 8 audio slider values).</li>
+        <li><strong>Policy Acceptance Records:</strong> Your Discord User ID, accepted policy version (currently <code>2026-12-17</code>), and acceptance timestamps stored in <code>user_legal_acceptances</code> (and per-session in <code>user_sessions</code> for temporary Demo Mode sessions).</li>
+        <li><strong>Favorites, Playlists, History &amp; Audia AI Profile:</strong> Saved favorites (<code>user_favorites</code>), personal playlists and tracks (<code>user_playlists</code>, <code>user_playlist_tracks</code>), listening history entries (<code>listening_history</code>, paused when Private Listening mode is turned on), and your Audia AI taste profile in <code>data/autoplay_preferences.json</code> (likes/dislikes, blocked artists, manual style/language/mood settings, recently played items, and play/skip/remove counts).</li>
+        <li><strong>Spotify Account Linking (Optional):</strong> When you link Spotify using OAuth2 PKCE, we store your Spotify user ID, display name, granted OAuth scopes, encrypted refresh token (<code>spotify_users</code>), and saved public Spotify playlist links (<code>user_spotify_playlists</code>). We do not request <code>user-read-email</code> and do not collect or store Spotify email addresses.</li>
       </ul>
     </section>
 
-    <section id="privacy-voice">
-      <h2>3. Voice Channel Audio Policy</h2>
-      <p><strong>SyncInk Radio does not record or process incoming user voice audio.</strong> The voice connection transmits encoded Opus frames exclusively outbound into your connected voice channel.</p>
+    <section id="privacy-cookies">
+      <h2>3. Cookies, Browser Storage &amp; Voice Audio</h2>
+      <ul>
+        <li><strong>Session Cookie (<code>syncink_session</code>):</strong> An essential <code>HttpOnly</code>, <code>SameSite=Lax</code> cookie holding a random session token used to keep you signed in across requests. It expires automatically after <strong>7 days</strong> and is removed immediately on sign-out, policy decline, or account deletion. We do not use advertising or analytics tracking cookies.</li>
+        <li><strong>Browser <code>localStorage</code>:</strong> Used only in your browser for local UI state: sidebar collapse state (<code>syncink_sidebar_collapsed</code>), last selected server ID (<code>syncink_active_guild_id</code>), per-track lyrics timing offsets (<code>syncink_lyrics_offset_*</code>), and the dismissed What's New release version (<code>syncink_whats_new_seen_version</code>).</li>
+        <li><strong>Voice Channel Audio Policy:</strong> SyncInk Radio never captures, records, or analyzes incoming voice audio from Discord members, and does not keep audio files on disk. Outbound Opus audio streams transiently through memory and FFmpeg.</li>
+      </ul>
+    </section>
+
+    <section id="privacy-retention">
+      <h2>4. Retention &amp; Console Logs</h2>
+      <ul>
+        <li><strong>Account &amp; Library Records:</strong> Preferences, favorites, custom playlists, saved filter presets, policy acceptance records, listening history, Spotify links, and Audia AI taste profiles are kept until you clear them, unlink Spotify, or delete your data.</li>
+        <li><strong>Database &amp; Profile Backups:</strong> Pre-update database and Audia AI profile backups stored locally in <code>data/backups</code> are kept for at most <strong>30 days</strong>. An automatic cleanup task runs at startup and once every 24 hours to delete older backup files.</li>
+        <li><strong>Sessions &amp; OAuth State:</strong> Dashboard login sessions (<code>user_sessions</code>) expire after <strong>7 days</strong> and expired rows are purged during database startup/maintenance. Temporary Spotify OAuth PKCE verification rows (<code>spotify_oauth_states</code>) are deleted when linking finishes, when unlinking, or on account deletion.</li>
+        <li><strong>In-Memory Caches:</strong> Track search, autocomplete, and temporary stream URL caches stay in server RAM only (5 to 30 minutes), lyrics caches stay in RAM up to 6 hours, and active playback queues stay in RAM until cleared, skipped, or ended.</li>
+        <li><strong>Console Output &amp; Logs:</strong> Under our startup scripts and container deployments (<code>start.sh</code>, <code>Dockerfile</code>, <code>fly.toml</code>, <code>railway.json</code>, <code>Procfile</code>), SyncInk Radio writes operational log output solely to process standard output (<code>stdout</code>) and does not create separate log files on disk. Retention of console stdout logs depends on the host terminal or cloud hosting platform running the process. URL query signatures, cookies, and authorization headers are redacted before logging.</li>
+      </ul>
     </section>
 
     <section id="privacy-thirdparty">
-      <h2>4. Third-Party Services</h2>
+      <h2>5. Third-Party Services</h2>
+      <p>To play requested audio, look up cover art/lyrics, and authenticate accounts, SyncInk Radio communicates with the external services below (each subject to its own privacy policy):</p>
       <ul>
-        <li><strong>Discord Inc.:</strong> Subject to the <a href="https://discord.com/privacy" target="_blank" rel="noopener" class="inline-link">Discord Privacy Policy</a>.</li>
-        <li><strong>Radio-Browser Community API:</strong> Used to resolve live public radio broadcast directories and country streams.</li>
-        <li><strong>Spotify Web API:</strong> Governed by the <a href="https://www.spotify.com/legal/privacy-policy/" target="_blank" rel="noopener" class="inline-link">Spotify Privacy Policy</a>.</li>
-        <li><strong>Public Media Metadata Providers:</strong> Used to resolve track titles, artists, artwork, and durations for requested audio streams.</li>
+        <li><strong>Discord Inc.:</strong> Bot Gateway, voice transport, slash commands, and OAuth2 login (<a href="https://discord.com/privacy" target="_blank" rel="noopener" class="inline-link">Discord Privacy Policy</a>).</li>
+        <li><strong>Spotify Web API:</strong> Optional account OAuth PKCE linking, playlist loading, and public metadata/oEmbed lookups (<a href="https://www.spotify.com/legal/privacy-policy/" target="_blank" rel="noopener" class="inline-link">Spotify Privacy Policy</a>).</li>
+        <li><strong>YouTube / Google Suggest &amp; SoundCloud:</strong> Public track search suggestions and stream resolution requested by listeners.</li>
+        <li><strong>Radio-Browser Community Directory:</strong> Public live internet radio directory and station stream URLs.</li>
+        <li><strong>iTunes Search API &amp; Deezer Search API:</strong> Official square album artwork lookup for song titles and artists.</li>
+        <li><strong>LRCLIB &amp; lyrics.ovh:</strong> Synchronized LRC and plain song lyrics retrieval for <code>/lyrics</code> and the web lyrics view.</li>
+        <li><strong>Google Gemini, OpenAI, or OpenRouter (when configured):</strong> Optional Audia AI song title suggestion prompts containing recent track names, genres, and blocked artists (never Discord usernames, emails, or tokens).</li>
       </ul>
     </section>
 
+    <section id="privacy-security">
+      <h2>6. Security</h2>
+      <p>We protect stored records with <code>HttpOnly</code> and <code>SameSite=Lax</code> session cookies, Fernet authenticated encryption at rest for stored Spotify refresh tokens, parameterized SQL queries across SQLite and PostgreSQL backends, log redaction for sensitive URLs and tokens, and strict server-side verification for Discord server membership, DJ roles, playlist ownership, and System Admin routes. Demo Mode sessions are isolated from real servers and require separate policy acceptance.</p>
+    </section>
+
     <section id="privacy-controls">
-      <h2>5. Your Controls & Data Erasure</h2>
+      <h2>7. Your Controls &amp; Account Deletion</h2>
       <ul>
-        <li><strong>Private Listening Mode:</strong> Toggle on in the dashboard preferences to pause recording new entries to Listening History.</li>
-        <li><strong>Clear History:</strong> Use the Clear History button in the Listening History tab or clear database/history entries anytime.</li>
-        <li><strong>Spotify Unlink:</strong> Disconnect Spotify from your Library tab or via Discord slash commands at any time.</li>
-        <li><strong>Full Data Removal:</strong> Contact our support team on the <a href="https://discord.gg/PmxfJwmQuB" target="_blank" rel="noopener" class="inline-link">Official Discord Support Server</a> to request complete deletion of all records linked to your Discord User ID.</li>
+        <li><strong>Private Listening Mode:</strong> Toggle on in <strong>Settings &amp; Preferences</strong> to stop saving newly played tracks to Listening History.</li>
+        <li><strong>Clear History:</strong> Use <strong>Clear History</strong> in Listening History to delete your SQL listening history rows, clear your Audia AI listening history stats/counts, and remove your tracks from active queue history (while keeping explicit blocked artists and manual style choices).</li>
+        <li><strong>Spotify Disconnect:</strong> Unlink Spotify anytime from Preferences, Library, or <code>/spotify disconnect</code> to delete your encrypted token and saved Spotify playlists.</li>
+        <li><strong>Delete All My Data (Self-Service):</strong> Open <strong>Settings &amp; Preferences</strong> (gear icon), choose <strong>Delete All My Data</strong>, and complete the confirmation by typing <code>DELETE</code>. This immediately erases your records from all 11 user database tables (favorites, playlists, playlist tracks, saved Spotify playlists, Spotify credentials/OAuth states, listening history, custom filter presets, user preferences, policy acceptance records, and login sessions), deletes your Audia AI taste profile from <code>data/autoplay_preferences.json</code>, clears Spotify memory caches, and detaches your requester IDs from active queues so background tasks cannot recreate your data.</li>
+        <li><strong>What Remains Outside User Data:</strong> Server-level <code>guild_settings</code> (managed for the Discord server itself), anonymized tracks currently in an active voice queue until the song finishes, host stdout console logs, and local rollback backups (which expire automatically after at most <strong>30 days</strong>) cannot be rewritten individually per listener.</li>
+        <li><strong>Manual Deletion Requests (Up to 30 Days):</strong> If you cannot sign in or wish to request manual assistance, email <a href="mailto:support@syncink.site" class="inline-link">support@syncink.site</a> or open a request in our <a href="https://discord.gg/PmxfJwmQuB" target="_blank" rel="noopener" class="inline-link">Official Discord Support Server</a>. Confirmed manual deletion requests are completed within <strong>30 days</strong>.</li>
       </ul>
     </section>
 
     <section id="privacy-contact">
-      <h2>6. Contact</h2>
-      <p>Questions about privacy or data requests? Join our official community: <a href="https://discord.gg/PmxfJwmQuB" target="_blank" rel="noopener" class="inline-link">https://discord.gg/PmxfJwmQuB</a></p>
+      <h2>8. Contact</h2>
+      <p>For privacy questions or deletion requests, email <a href="mailto:support@syncink.site" class="inline-link">support@syncink.site</a> or join our <a href="https://discord.gg/PmxfJwmQuB" target="_blank" rel="noopener" class="inline-link">Official Discord Support Server</a>.</p>
     </section>
   </main>
 

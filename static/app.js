@@ -223,13 +223,23 @@ async function applyDynamicCoverTheme(rawUrl) {
   }
 }
 
-// Transparently prefix API calls if running under /dashboard/radio
+// Transparently prefix API calls under /dashboard/radio and intercept Terms gate 403s
 const _nativeFetch = window.fetch;
-window.fetch = function(resource, init) {
+window.fetch = async function(resource, init) {
   if (typeof resource === 'string' && resource.startsWith('/api/')) {
     resource = `${BASE_PATH}${resource}`;
   }
-  return _nativeFetch(resource, init);
+  const res = await _nativeFetch(resource, init);
+  if (res && res.status === 403 && typeof resource === 'string' && resource.includes('/api/')) {
+    try {
+      const cloned = res.clone();
+      const body = await cloned.json();
+      if (body && body.code === 'TERMS_ACCEPTANCE_REQUIRED' && typeof handleLegalAcceptanceRequired === 'function') {
+        handleLegalAcceptanceRequired(body);
+      }
+    } catch (_) {}
+  }
+  return res;
 };
 
 const switchView = navigateTo;
@@ -237,6 +247,9 @@ const switchView = navigateTo;
 const state = {
   currentView: 'overview',
   currentUser: null,
+  legal: null,
+  whatsNew: null,
+  _modalTrap: null,
   servers: [],
   activeGuildId: null,
   playback: {
@@ -350,14 +363,22 @@ window.addEventListener('DOMContentLoaded', async () => {
   initLyricsSystem();
   resolveStaticRouteLinks();
   await checkAuthStatus();
-  await loadServers();
+  const isBlockedByTerms = Boolean(state.currentUser && state.legal && !state.legal.accepted);
+  if (!isBlockedByTerms) {
+    await loadServers();
+  }
   initRouting();
-  initWebSocket();
+  if (!isBlockedByTerms) {
+    initWebSocket();
+  }
   startLocalPlaybackTicker();
   checkUrlParams();
-  await checkSpotifyStatus();
+  if (!isBlockedByTerms) {
+    await checkSpotifyStatus();
+  }
   refreshSidebarStatus();
   setInterval(refreshSidebarStatus, 15000);
+  await evaluatePostAuthModals();
 
   const blockInput = document.getElementById('audia-block-input');
   if (blockInput) {
@@ -511,6 +532,8 @@ async function checkAuthStatus() {
   try {
     const res = await fetch('/api/auth/me');
     const data = await res.json();
+    state.legal = data.legal || null;
+    if (data.whats_new) state.whatsNew = data.whats_new;
     const demoLabel = document.getElementById('demo-mode-label');
 
     const demoBtn = document.getElementById('demo-mode-btn');
@@ -526,9 +549,10 @@ async function checkAuthStatus() {
       document.getElementById('user-username').innerText = data.user.username;
       document.getElementById('user-tag').innerText = data.user.discriminator !== '0' ? `#${data.user.discriminator}` : '';
 
-      // Strictly remove demo mode button completely from DOM when authenticated
       if (demoBtn) {
-        demoBtn.remove();
+        demoBtn.style.setProperty('display', 'none', 'important');
+        demoBtn.classList.add('hidden');
+        demoBtn.classList.remove('inline-flex');
       }
 
       // Personalized greeting
@@ -538,11 +562,14 @@ async function checkAuthStatus() {
       }
 
       // Show Admin navigation if user is authorized
+      const adminSection = document.getElementById('nav-admin-section');
+      const mobileAdmin = document.getElementById('mobile-nav-admin');
       if (data.user.is_admin) {
-        const adminSection = document.getElementById('nav-admin-section');
         if (adminSection) adminSection.classList.remove('hidden');
-        const mobileAdmin = document.getElementById('mobile-nav-admin');
         if (mobileAdmin) mobileAdmin.classList.remove('hidden');
+      } else {
+        if (adminSection) adminSection.classList.add('hidden');
+        if (mobileAdmin) mobileAdmin.classList.add('hidden');
       }
     } else {
       document.body.classList.add('is-unauthenticated');
@@ -556,6 +583,14 @@ async function checkAuthStatus() {
       const pill = document.getElementById('user-profile-pill');
       pill.classList.add('hidden');
       pill.classList.remove('flex');
+      const greetingEl = document.getElementById('overview-greeting');
+      if (greetingEl) {
+        greetingEl.innerText = 'Welcome to SyncInk Radio';
+      }
+      const adminSection = document.getElementById('nav-admin-section');
+      const mobileAdmin = document.getElementById('mobile-nav-admin');
+      if (adminSection) adminSection.classList.add('hidden');
+      if (mobileAdmin) mobileAdmin.classList.add('hidden');
       if (demoBtn) {
         demoBtn.style.setProperty('display', 'inline-flex', 'important');
         demoBtn.classList.remove('hidden');
@@ -573,10 +608,16 @@ async function toggleDemoMode() {
     const res = await fetch('/api/auth/demo', { method: 'POST' });
     const data = await res.json();
     if (data.success) {
-      showToast(data.message || 'Demo mode updated', 'success');
       await checkAuthStatus();
+      if (state.currentUser && state.legal && !state.legal.accepted) {
+        await evaluatePostAuthModals();
+        return;
+      }
+      showToast(data.message || 'Demo mode updated', 'success');
       await loadServers();
+      initWebSocket();
       switchView('overview');
+      await evaluatePostAuthModals();
     }
   } catch (err) {
     showToast('Failed to toggle demo mode', 'error');
@@ -645,7 +686,9 @@ function initWebSocket() {
     state.ws.onmessage = (event) => {
       try {
         const payload = JSON.parse(event.data);
-        if (payload.event === 'pong' && typeof payload.client_perf === 'number') {
+        if (payload.event === 'error' && payload.code === 'TERMS_ACCEPTANCE_REQUIRED') {
+          handleLegalAcceptanceRequired(payload);
+        } else if (payload.event === 'pong' && typeof payload.client_perf === 'number') {
           const rttMs = Math.max(0, performance.now() - payload.client_perf);
           state.wsLatencySec = Math.min(1.5, Math.max(0.0, (rttMs / 1000.0) * 0.5));
         } else if (payload.event === 'playback_update') {
@@ -2289,7 +2332,7 @@ async function loadServers() {
         dropdownList.innerHTML = `
           <div class="p-3 text-center text-xs text-[#9E9EAD]">
             <p class="mb-2">No servers found where both you and SyncInk Radio are present.</p>
-            <a href="https://discord.com/oauth2/authorize?client_id=1500567606648897819&permissions=8&scope=bot%20applications.commands" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-brand-primary hover:bg-purple-600 transition-all">
+            <a href="https://discord.com/oauth2/authorize?client_id=1500567606648897819&permissions=37055488&scope=bot%20applications.commands" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-brand-primary hover:bg-purple-600 transition-all">
               <i data-lucide="plus-circle" class="w-3.5 h-3.5"></i> Invite Bot
             </a>
           </div>
@@ -2390,7 +2433,7 @@ function loadServersView() {
           You don't share any servers with SyncInk Radio yet, or you don't have permissions to manage playback.
         </p>
         <div class="pt-3">
-          <a href="https://discord.com/oauth2/authorize?client_id=1500567606648897819&permissions=8&scope=bot%20applications.commands" target="_blank" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold text-brand-secondary bg-brand-primary/20 border border-brand-primary/40 hover:bg-brand-primary hover:text-white transition-all">
+          <a href="https://discord.com/oauth2/authorize?client_id=1500567606648897819&permissions=37055488&scope=bot%20applications.commands" target="_blank" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold text-brand-secondary bg-brand-primary/20 border border-brand-primary/40 hover:bg-brand-primary hover:text-white transition-all">
             <i data-lucide="plus-circle" class="w-4 h-4"></i> Invite SyncInk Radio
           </a>
         </div>
@@ -4062,19 +4105,42 @@ async function loadAdminDiagnostics() {
 
 // ------------------- USER PREFERENCES MODAL -------------------
 function openPreferencesModal() {
+  if (state.currentUser && state.legal && !state.legal.accepted) {
+    openLegalConsentModal();
+    return;
+  }
   const modal = document.getElementById('modal-preferences');
-  if (modal) modal.classList.remove('hidden');
+  if (modal) {
+    modal.classList.remove('hidden');
+    _bindAccessibleModal(modal, { lockDismiss: false, onRequestClose: closePreferencesModal });
+  }
   if (state.currentUser && state.currentUser.preferences) {
     const p = state.currentUser.preferences;
     if (document.getElementById('pref-timezone')) document.getElementById('pref-timezone').value = p.timezone || 'UTC';
     if (document.getElementById('pref-language')) document.getElementById('pref-language').value = p.language || 'en';
     if (document.getElementById('pref-private-listening')) document.getElementById('pref-private-listening').checked = Boolean(p.private_listening);
   }
+  const delBtn = document.getElementById('btn-open-delete-data');
+  const delNote = document.getElementById('pref-delete-data-note');
+  if (delBtn && delNote) {
+    const isRealUser = Boolean(state.currentUser && !state.currentUser.is_demo && String(state.currentUser.id) !== '999888777');
+    delBtn.disabled = !isRealUser;
+    if (!state.currentUser) {
+      delNote.innerText = 'Sign in with Discord to delete personal account data stored on SyncInk Radio.';
+    } else if (!isRealUser) {
+      delNote.innerText = 'Demo accounts use shared preview data and do not store personal user records.';
+    } else {
+      delNote.innerText = 'Delete your saved playlists, favorites, history, presets, Spotify link, and AI taste profile.';
+    }
+  }
 }
 
 function closePreferencesModal() {
   const modal = document.getElementById('modal-preferences');
-  if (modal) modal.classList.add('hidden');
+  if (modal) {
+    modal.classList.add('hidden');
+    _releaseAccessibleModal(modal);
+  }
 }
 
 async function saveUserPreferences() {
@@ -4097,6 +4163,448 @@ async function saveUserPreferences() {
     }
   } catch (e) {
     showToast('Failed to save preferences: ' + e, 'error');
+  }
+}
+
+// ------------------- ACCESSIBLE MODALS, TERMS ACCEPTANCE, WHAT'S NEW & DATA DELETION -------------------
+const WHATS_NEW_STORAGE_KEY = 'syncink_whats_new_seen_version';
+
+function _getBrowserWhatsNewSeen() {
+  try {
+    return localStorage.getItem(WHATS_NEW_STORAGE_KEY) || '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function _setBrowserWhatsNewSeen(version) {
+  if (!version) return;
+  try {
+    localStorage.setItem(WHATS_NEW_STORAGE_KEY, String(version));
+  } catch (_) {}
+}
+
+function _getFocusableElements(container) {
+  if (!container) return [];
+  const selectors = 'a[href]:not([disabled]), button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  return Array.from(container.querySelectorAll(selectors)).filter(el => el.offsetParent !== null || el === document.activeElement);
+}
+
+function _releaseAccessibleModal(modalEl) {
+  if (state._modalTrap && (!modalEl || state._modalTrap.modal === modalEl)) {
+    document.removeEventListener('keydown', state._modalTrap.handler, true);
+    const prev = state._modalTrap.previousFocus;
+    state._modalTrap = null;
+    if (prev && typeof prev.focus === 'function' && document.contains(prev)) {
+      try { prev.focus(); } catch (_) {}
+    }
+  }
+}
+
+function _bindAccessibleModal(modalEl, { lockDismiss = false, initialFocusEl = null, onRequestClose = null } = {}) {
+  _releaseAccessibleModal();
+  const previousFocus = document.activeElement;
+  const handler = (e) => {
+    if (!modalEl || modalEl.classList.contains('hidden')) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!lockDismiss && typeof onRequestClose === 'function') {
+        onRequestClose();
+      }
+      return;
+    }
+    if (e.key === 'Tab') {
+      const focusables = _getFocusableElements(modalEl);
+      if (!focusables.length) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !modalEl.contains(document.activeElement)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else {
+        if (document.activeElement === last || !modalEl.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    }
+  };
+  document.addEventListener('keydown', handler, true);
+  state._modalTrap = { modal: modalEl, handler, previousFocus };
+
+  requestAnimationFrame(() => {
+    const focusables = _getFocusableElements(modalEl);
+    const target = (initialFocusEl && !initialFocusEl.disabled) ? initialFocusEl : focusables[0];
+    if (target && typeof target.focus === 'function') {
+      try { target.focus(); } catch (_) {}
+    }
+  });
+}
+
+function _isLegalModalOpen() {
+  const m = document.getElementById('modal-legal-consent');
+  return Boolean(m && !m.classList.contains('hidden'));
+}
+
+function _isLegalGateBlocking() {
+  return Boolean(state.currentUser && state.legal && !state.legal.accepted);
+}
+
+function handleLegalAcceptanceRequired(payload) {
+  if (!state.currentUser) return;
+  if (!state.legal) {
+    state.legal = {
+      policy_version: (payload && payload.policy_version) || '2026-12-17',
+      accepted: false,
+      needs_acceptance: true
+    };
+  } else {
+    state.legal.accepted = false;
+    state.legal.needs_acceptance = true;
+    if (payload && payload.policy_version) state.legal.policy_version = payload.policy_version;
+  }
+  if (!_isLegalModalOpen()) {
+    openLegalConsentModal();
+  }
+}
+
+function openLegalConsentModal() {
+  const wnModal = document.getElementById('modal-whats-new');
+  if (wnModal && !wnModal.classList.contains('hidden')) {
+    wnModal.classList.add('hidden');
+  }
+  closePreferencesModal();
+  const modal = document.getElementById('modal-legal-consent');
+  if (!modal) return;
+  const verEl = document.getElementById('legal-consent-version');
+  if (verEl && state.legal && state.legal.policy_version) {
+    verEl.innerText = `Policy version ${state.legal.policy_version}`;
+  }
+  const cb = document.getElementById('legal-consent-checkbox');
+  const acceptBtn = document.getElementById('btn-legal-accept');
+  const errEl = document.getElementById('legal-consent-error');
+  if (cb) cb.checked = false;
+  if (acceptBtn) acceptBtn.disabled = true;
+  if (errEl) {
+    errEl.classList.add('hidden');
+    errEl.innerText = '';
+  }
+  resolveStaticRouteLinks();
+  modal.classList.remove('hidden');
+  initIcons(modal);
+  _bindAccessibleModal(modal, { lockDismiss: true, initialFocusEl: cb });
+}
+
+function onLegalCheckboxChange() {
+  const cb = document.getElementById('legal-consent-checkbox');
+  const btn = document.getElementById('btn-legal-accept');
+  if (btn) btn.disabled = !(cb && cb.checked);
+}
+
+async function acceptLegalPolicies() {
+  const cb = document.getElementById('legal-consent-checkbox');
+  const btn = document.getElementById('btn-legal-accept');
+  const errEl = document.getElementById('legal-consent-error');
+  if (!cb || !cb.checked) {
+    if (errEl) {
+      errEl.innerText = 'Please check the box agreeing to the Terms of Use and Privacy Policy.';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/legal/accept', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        accepted: true,
+        policy_version: (state.legal && state.legal.policy_version) || '2026-12-17'
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      if (errEl) {
+        errEl.innerText = data.error || 'Could not record policy acceptance.';
+        errEl.classList.remove('hidden');
+      }
+      if (data.policy_version && state.legal) state.legal.policy_version = data.policy_version;
+      if (btn) btn.disabled = false;
+      return;
+    }
+    state.legal = data.legal;
+    const modal = document.getElementById('modal-legal-consent');
+    if (modal) {
+      modal.classList.add('hidden');
+      _releaseAccessibleModal(modal);
+    }
+    showToast('Policies accepted. Welcome to SyncInk Radio!', 'success');
+    await loadServers();
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      initWebSocket();
+    } else if (state.activeGuildId) {
+      state.ws.send(JSON.stringify({ type: 'subscribe', guild_id: state.activeGuildId }));
+    }
+    await checkSpotifyStatus();
+    if (state.currentView && state.currentView !== 'overview') {
+      navigateTo(state.currentView);
+    } else {
+      loadOverviewData();
+    }
+    await evaluatePostAuthModals();
+  } catch (err) {
+    if (errEl) {
+      errEl.innerText = 'Network error saving your acceptance. Please try again.';
+      errEl.classList.remove('hidden');
+    }
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function declineLegalPolicies() {
+  const btn = document.getElementById('btn-legal-decline');
+  if (btn) btn.disabled = true;
+  try {
+    await fetch('/api/legal/decline', { method: 'POST' });
+  } catch (_) {}
+  const modal = document.getElementById('modal-legal-consent');
+  if (modal) {
+    modal.classList.add('hidden');
+    _releaseAccessibleModal(modal);
+  }
+  if (btn) btn.disabled = false;
+  if (state.ws) {
+    try { state.ws.close(); } catch (_) {}
+  }
+  state.servers = [];
+  state.activeGuildId = null;
+  await checkAuthStatus();
+  showToast('You declined the policies and were signed out.', 'info');
+  switchView('overview');
+}
+
+async function evaluatePostAuthModals() {
+  if (_isLegalGateBlocking()) {
+    openLegalConsentModal();
+    return;
+  }
+  let wn = state.whatsNew;
+  if (!wn) {
+    try {
+      const res = await fetch('/api/whats-new');
+      if (res.ok) {
+        wn = await res.json();
+        state.whatsNew = wn;
+      }
+    } catch (_) {}
+  }
+  if (!wn || !wn.version) return;
+
+  const browserSeenSame = _getBrowserWhatsNewSeen() === wn.version;
+  if (state.currentUser && !state.currentUser.is_demo) {
+    if (wn.seen) {
+      _setBrowserWhatsNewSeen(wn.version);
+      return;
+    }
+    if (browserSeenSame) {
+      // Do not repeat What's New in the same browser for the same version; sync silently
+      try {
+        await fetch('/api/whats-new/seen', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ version: wn.version })
+        });
+        wn.seen = true;
+      } catch (_) {}
+      return;
+    }
+    openWhatsNewModal({ manual: false });
+    return;
+  }
+
+  if (!browserSeenSame && !wn.seen) {
+    openWhatsNewModal({ manual: false });
+  }
+}
+
+async function openWhatsNewModal({ manual = false } = {}) {
+  if (!manual && (_isLegalGateBlocking() || _isLegalModalOpen())) {
+    return;
+  }
+  if (_isLegalModalOpen()) {
+    return;
+  }
+  let wn = state.whatsNew;
+  if (!wn) {
+    try {
+      const res = await fetch('/api/whats-new');
+      if (res.ok) {
+        wn = await res.json();
+        state.whatsNew = wn;
+      }
+    } catch (_) {}
+  }
+  if (!wn) return;
+
+  const modal = document.getElementById('modal-whats-new');
+  if (!modal) return;
+  const verEl = document.getElementById('whats-new-version-label');
+  const titleEl = document.getElementById('whats-new-title');
+  const subEl = document.getElementById('whats-new-subtitle');
+  const listEl = document.getElementById('whats-new-items-list');
+  const ctaBtn = document.getElementById('btn-whats-new-try-filters');
+
+  if (verEl) verEl.innerText = `Version ${wn.version}`;
+  if (titleEl) titleEl.innerText = wn.title || "What's New";
+  if (subEl) subEl.innerText = wn.subtitle || '';
+  if (ctaBtn && wn.cta_label) ctaBtn.innerText = wn.cta_label;
+  if (listEl) {
+    listEl.innerHTML = (wn.items || []).slice(0, 4).map(item => `
+      <li class="p-3 rounded-xl bg-[#14131a] border border-brand-border/40 space-y-1">
+        <p class="text-xs font-bold text-white">${escapeHtml(item.title || '')}</p>
+        <p class="text-[11px] text-[#B8B7C7] leading-relaxed">${escapeHtml(item.description || '')}</p>
+      </li>
+    `).join('');
+  }
+
+  modal.classList.remove('hidden');
+  initIcons(modal);
+  _bindAccessibleModal(modal, {
+    lockDismiss: false,
+    initialFocusEl: ctaBtn,
+    onRequestClose: closeWhatsNewModal
+  });
+}
+
+function handleWhatsNewBackdropClick(e) {
+  if (e && e.target === e.currentTarget) {
+    closeWhatsNewModal();
+  }
+}
+
+async function closeWhatsNewModal() {
+  const modal = document.getElementById('modal-whats-new');
+  if (modal && !modal.classList.contains('hidden')) {
+    modal.classList.add('hidden');
+    _releaseAccessibleModal(modal);
+  }
+  const ver = state.whatsNew && state.whatsNew.version;
+  if (ver) {
+    _setBrowserWhatsNewSeen(ver);
+    state.whatsNew.seen = true;
+    try {
+      await fetch('/api/whats-new/seen', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: ver })
+      });
+    } catch (_) {}
+  }
+}
+
+async function tryFiltersFromWhatsNew() {
+  const targetView = (state.whatsNew && state.whatsNew.cta_view) || 'filters';
+  await closeWhatsNewModal();
+  navigateTo(targetView);
+}
+
+function openDeleteAccountDataModal() {
+  if (!state.currentUser || state.currentUser.is_demo || String(state.currentUser.id) === '999888777') {
+    showToast('Sign in with Discord to delete personal account data.', 'warning');
+    return;
+  }
+  closePreferencesModal();
+  const modal = document.getElementById('modal-delete-account-data');
+  if (!modal) return;
+  const input = document.getElementById('delete-data-confirm-input');
+  const confirmBtn = document.getElementById('btn-confirm-delete-data');
+  const errEl = document.getElementById('delete-data-error');
+  if (input) input.value = '';
+  if (confirmBtn) confirmBtn.disabled = true;
+  if (errEl) {
+    errEl.classList.add('hidden');
+    errEl.innerText = '';
+  }
+  modal.classList.remove('hidden');
+  initIcons(modal);
+  _bindAccessibleModal(modal, {
+    lockDismiss: false,
+    initialFocusEl: input,
+    onRequestClose: closeDeleteAccountDataModal
+  });
+}
+
+function handleDeleteDataBackdropClick(e) {
+  if (e && e.target === e.currentTarget) {
+    closeDeleteAccountDataModal();
+  }
+}
+
+function closeDeleteAccountDataModal() {
+  const modal = document.getElementById('modal-delete-account-data');
+  if (modal) {
+    modal.classList.add('hidden');
+    _releaseAccessibleModal(modal);
+  }
+}
+
+function onDeleteConfirmInput() {
+  const input = document.getElementById('delete-data-confirm-input');
+  const btn = document.getElementById('btn-confirm-delete-data');
+  if (btn) {
+    btn.disabled = (input ? input.value.trim().toUpperCase() : '') !== 'DELETE';
+  }
+}
+
+async function confirmDeleteAllUserData() {
+  const input = document.getElementById('delete-data-confirm-input');
+  const btn = document.getElementById('btn-confirm-delete-data');
+  const errEl = document.getElementById('delete-data-error');
+  if (!input || input.value.trim().toUpperCase() !== 'DELETE') return;
+  if (btn) btn.disabled = true;
+
+  try {
+    const res = await fetch('/api/user/data', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirmation: 'DELETE' })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      if (errEl) {
+        errEl.innerText = data.error || 'Could not delete personal data.';
+        errEl.classList.remove('hidden');
+      }
+      if (btn) btn.disabled = false;
+      return;
+    }
+
+    try {
+      localStorage.removeItem('syncink_active_guild_id');
+    } catch (_) {}
+    closeDeleteAccountDataModal();
+    if (state.ws) {
+      try { state.ws.close(); } catch (_) {}
+    }
+    state.servers = [];
+    state.activeGuildId = null;
+    state.legal = null;
+    await checkAuthStatus();
+    await checkSpotifyStatus();
+    switchView('overview');
+    showToast('All your personal SyncInk Radio data has been permanently deleted.', 'success');
+  } catch (err) {
+    if (errEl) {
+      errEl.innerText = 'Network error while deleting data. Please try again.';
+      errEl.classList.remove('hidden');
+    }
+    if (btn) btn.disabled = false;
   }
 }
 

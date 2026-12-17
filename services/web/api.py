@@ -19,6 +19,14 @@ from services.radio_service import RadioService
 from services.autoplay_service import AutoPlayService
 from services.settings_service import SettingsService
 from services.spotify.auth import SpotifyUserAuthManager
+from services.release_config import (
+    LEGAL_POLICY_VERSION,
+    WHATS_NEW_VERSION,
+    DATA_DELETION_SLA_DAYS,
+    SUPPORT_EMAIL,
+    SUPPORT_SERVER_URL,
+    get_whats_new_payload,
+)
 
 class DashboardAPI:
     """Production REST API powering the SyncInk Radio Unified Web Platform."""
@@ -33,6 +41,74 @@ class DashboardAPI:
         if not cookie:
             return None
         return await DashboardAuthManager.get_instance().get_session(cookie)
+
+    @classmethod
+    async def _get_legal_status(cls, user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """Evaluates whether an authenticated session has accepted the current policy version."""
+        if not user or not user.get("discord_user_id"):
+            return {
+                "policy_version": LEGAL_POLICY_VERSION,
+                "required_version": LEGAL_POLICY_VERSION,
+                "accepted": False,
+                "accepted_version": None,
+                "accepted_at": None,
+                "needs_acceptance": False,
+            }
+
+        uid = int(user["discord_user_id"])
+        accepted_ver: Optional[str] = None
+        accepted_at: Optional[str] = None
+
+        if uid == 999888777:
+            # Demo mode requires per-session acceptance so each visitor reviews Terms
+            accepted_ver = user.get("legal_accepted_version")
+            raw_at = user.get("legal_accepted_at")
+            if isinstance(raw_at, datetime):
+                accepted_at = raw_at.isoformat()
+            elif raw_at:
+                accepted_at = str(raw_at)
+        else:
+            try:
+                row = await db.fetchrow(
+                    "SELECT policy_version, accepted_at FROM user_legal_acceptances WHERE discord_user_id = $1",
+                    uid,
+                )
+                if row:
+                    accepted_ver = row.get("policy_version")
+                    raw_at = row.get("accepted_at")
+                    if isinstance(raw_at, datetime):
+                        accepted_at = raw_at.isoformat()
+                    elif raw_at:
+                        accepted_at = str(raw_at)
+            except Exception:
+                pass
+
+        is_accepted = str(accepted_ver or "").strip() == LEGAL_POLICY_VERSION
+        return {
+            "policy_version": LEGAL_POLICY_VERSION,
+            "required_version": LEGAL_POLICY_VERSION,
+            "accepted": is_accepted,
+            "accepted_version": accepted_ver,
+            "accepted_at": accepted_at,
+            "needs_acceptance": not is_accepted,
+        }
+
+    @classmethod
+    async def _require_legal(cls, user: Optional[Dict[str, Any]]) -> Optional[aiohttp.web.Response]:
+        """Returns a 403 JSON response if an authenticated user has not accepted the current policies."""
+        if not user:
+            return None
+        legal = await cls._get_legal_status(user)
+        if not legal["accepted"]:
+            return aiohttp.web.json_response(
+                {
+                    "error": "Please review and accept the updated Terms of Use and Privacy Policy to continue.",
+                    "code": "TERMS_ACCEPTANCE_REQUIRED",
+                    "policy_version": LEGAL_POLICY_VERSION,
+                },
+                status=403,
+            )
+        return None
 
     # ------------------ 1. Authentication & User Profile ------------------
 
@@ -110,7 +186,7 @@ class DashboardAPI:
         response.set_cookie(
             "syncink_session",
             session_id,
-            max_age=30 * 86400,
+            max_age=7 * 86400,
             httponly=True,
             samesite="Lax",
             path="/",
@@ -121,10 +197,16 @@ class DashboardAPI:
     @classmethod
     async def handle_me(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
         user = await cls.get_session_user(request)
+        wn_payload = get_whats_new_payload()
         if not user:
-            return aiohttp.web.json_response({"authenticated": False, "user": None})
+            return aiohttp.web.json_response({
+                "authenticated": False,
+                "user": None,
+                "legal": await cls._get_legal_status(None),
+                "whats_new": {**wn_payload, "seen": False, "seen_version": None},
+            })
 
-        user_id = user["discord_user_id"]
+        user_id = int(user["discord_user_id"])
         bot = request.app.get("bot")
         is_admin = DashboardAuthManager.is_system_admin(user_id, bot)
 
@@ -141,6 +223,9 @@ class DashboardAPI:
             "private_listening": False,
             "theme": "dark"
         }
+        wn_seen_ver = prefs.get("whats_new_seen_version") if user_id != 999888777 else None
+        wn_seen = str(wn_seen_ver or "").strip() == WHATS_NEW_VERSION
+        legal = await cls._get_legal_status(user)
 
         return aiohttp.web.json_response({
             "authenticated": True,
@@ -150,8 +235,11 @@ class DashboardAPI:
                 "discriminator": user.get("discriminator", "0"),
                 "avatar_url": avatar_url,
                 "is_admin": is_admin,
-                "preferences": prefs
-            }
+                "is_demo": user_id == 999888777,
+                "preferences": prefs,
+            },
+            "legal": legal,
+            "whats_new": {**wn_payload, "seen": wn_seen, "seen_version": wn_seen_ver},
         })
 
     @classmethod
@@ -161,12 +249,12 @@ class DashboardAPI:
             await DashboardAuthManager.get_instance().destroy_session(cookie)
 
         response = aiohttp.web.json_response({"success": True})
-        response.del_cookie("syncink_session")
+        response.del_cookie("syncink_session", path="/")
         return response
 
     @classmethod
     async def handle_demo_auth(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
-        """Toggles a rich demo session for instant local UI evaluation."""
+        """Toggles an isolated demo session requiring explicit Terms acceptance per visitor."""
         auth_mgr = DashboardAuthManager.get_instance()
         current_user = await cls.get_session_user(request)
         if current_user and current_user.get("discord_user_id") == 999888777:
@@ -182,7 +270,6 @@ class DashboardAPI:
             "username": "SyncInk Listener",
             "discriminator": "0001",
             "avatar": None,
-            "email": "demo@syncink.site"
         }
         demo_token = {
             "access_token": "demo_preview_token",
@@ -202,17 +289,24 @@ class DashboardAPI:
         except Exception:
             pass
 
+        session_obj = await auth_mgr.get_session(session_id)
+        legal = await cls._get_legal_status(session_obj)
+        wn_payload = get_whats_new_payload()
+
         resp = aiohttp.web.json_response({
             "success": True,
-            "message": "Demo mode activated! Exploring as SyncInk Listener.",
+            "message": "Demo mode ready. Accept the Terms and Privacy Policy to explore.",
             "authenticated": True,
             "user": {
                 "id": "999888777",
                 "username": "SyncInk Listener",
                 "discriminator": "0001",
                 "avatar_url": "static/syncink-main.jpg",
-                "is_admin": True
-            }
+                "is_admin": False,
+                "is_demo": True,
+            },
+            "legal": legal,
+            "whats_new": {**wn_payload, "seen": False, "seen_version": None},
         })
         resp.set_cookie(
             "syncink_session",
@@ -220,7 +314,8 @@ class DashboardAPI:
             max_age=7 * 86400,
             httponly=True,
             samesite="Lax",
-            path="/"
+            path="/",
+            secure=request.scheme == "https",
         )
         return resp
 
@@ -229,6 +324,9 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         user_id = user["discord_user_id"]
         prefs_row = await db.fetchrow("SELECT * FROM user_preferences WHERE discord_user_id = $1", user_id)
@@ -245,6 +343,9 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         user_id = user["discord_user_id"]
         body = await request.json()
@@ -313,6 +414,9 @@ class DashboardAPI:
                 "error": "Authentication required. Please log in with Discord.",
                 "servers": []
             }, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         # Isolated demo user only gets mock demo servers
         if user.get("discord_user_id") == 999888777:
@@ -414,17 +518,20 @@ class DashboardAPI:
         except (ValueError, TypeError):
             return aiohttp.web.json_response({"error": "Invalid guild_id"}, status=400)
 
-        # Allow demo guilds
+        user = await cls.get_session_user(request)
+        if not user:
+            return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
+
+        # Allow isolated synthetic demo guilds only after authentication + Terms acceptance
         if str(guild_id).startswith("110000"):
             bot = request.app.get("bot")
             state = DashboardWebSocketManager.get_instance().serialize_guild_playback(guild_id, bot)
             return aiohttp.web.json_response(state)
 
-        user = await cls.get_session_user(request)
-        if not user:
-            return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
-
-        user_id = user["discord_user_id"]
+        user_id = int(user["discord_user_id"])
         if user_id == 999888777:
             return aiohttp.web.json_response({"error": "Demo mode cannot view real Discord servers"}, status=403)
 
@@ -540,6 +647,13 @@ class DashboardAPI:
         except (ValueError, TypeError):
             return aiohttp.web.json_response({"error": "Invalid guild_id"}, status=400)
 
+        user = await cls.get_session_user(request)
+        if not user:
+            return aiohttp.web.json_response({"error": "Authentication required to control playback"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
+
         try:
             body = await request.json()
         except Exception:
@@ -553,11 +667,7 @@ class DashboardAPI:
                 "server_id": str(guild_id)
             })
 
-        user = await cls.get_session_user(request)
-        if not user:
-            return aiohttp.web.json_response({"error": "Authentication required to control playback"}, status=401)
-
-        user_id = user["discord_user_id"]
+        user_id = int(user["discord_user_id"])
         if user_id == 999888777:
             return aiohttp.web.json_response({"error": "Demo mode cannot control real Discord servers"}, status=403)
 
@@ -861,6 +971,13 @@ class DashboardAPI:
         except (ValueError, TypeError):
             return aiohttp.web.json_response({"error": "Invalid guild_id"}, status=400)
 
+        user = await cls.get_session_user(request)
+        if not user:
+            return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
+
         if str(guild_id).startswith("110000"):
             return aiohttp.web.json_response({
                 "guild_id": str(guild_id),
@@ -882,11 +999,7 @@ class DashboardAPI:
                 "available_voice_channels": [],
             })
 
-        user = await cls.get_session_user(request)
-        if not user:
-            return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
-
-        user_id = user["discord_user_id"]
+        user_id = int(user["discord_user_id"])
         if user_id == 999888777:
             return aiohttp.web.json_response({"error": "Demo mode cannot view real server settings"}, status=403)
 
@@ -945,14 +1058,17 @@ class DashboardAPI:
         except (ValueError, TypeError):
             return aiohttp.web.json_response({"error": "Invalid guild_id"}, status=400)
 
-        if str(guild_id).startswith("110000"):
-            return aiohttp.web.json_response({"success": True})
-
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
-        user_id = user["discord_user_id"]
+        if str(guild_id).startswith("110000"):
+            return aiohttp.web.json_response({"success": True})
+
+        user_id = int(user["discord_user_id"])
         if user_id == 999888777:
             return aiohttp.web.json_response({"error": "Demo mode cannot modify real server settings"}, status=403)
 
@@ -1093,6 +1209,13 @@ class DashboardAPI:
 
     @classmethod
     async def handle_tune_radio(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
+        user = await cls.get_session_user(request)
+        if not user:
+            return aiohttp.web.json_response({"error": "Authentication required to tune radio"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
+
         body = await request.json()
         guild_id_str = body.get("guild_id")
         station_name = body.get("station_name")
@@ -1106,11 +1229,7 @@ class DashboardAPI:
         if str(guild_id).startswith("110000"):
             return aiohttp.web.json_response({"success": True, "station": station_name})
 
-        user = await cls.get_session_user(request)
-        if not user:
-            return aiohttp.web.json_response({"error": "Authentication required to tune radio"}, status=401)
-
-        user_id = user["discord_user_id"]
+        user_id = int(user["discord_user_id"])
         if user_id == 999888777:
             return aiohttp.web.json_response({"error": "Demo mode cannot tune live radio"}, status=403)
 
@@ -1202,7 +1321,11 @@ class DashboardAPI:
     @classmethod
     async def handle_get_audia_profile(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
         user = await cls.get_session_user(request)
-        user_id = user["discord_user_id"] if user else 0
+        if user:
+            legal_err = await cls._require_legal(user)
+            if legal_err:
+                return legal_err
+        user_id = int(user["discord_user_id"]) if user else 0
 
         prof = AutoPlayService.get_instance().get_user_profile(user_id)
         blocked_set = {str(b).strip().lower() for b in prof.blocked_artists if str(b).strip()}
@@ -1240,6 +1363,9 @@ class DashboardAPI:
                 "recommendations": [],
                 "message": "Authentication required for personalized Audia AI recommendations"
             })
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         user_id = user["discord_user_id"]
         recs = await AutoPlayService.get_instance().get_recommendations_for_user(user_id, limit=8)
@@ -1266,6 +1392,9 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         body = await request.json()
         prof = AutoPlayService.get_instance().get_user_profile(user["discord_user_id"])
@@ -1287,6 +1416,9 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         body = await request.json()
         action = body.get("action")  # like, dislike, block, unblock
@@ -1323,6 +1455,9 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"favorites": []})
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         item_type = request.query.get("item_type")
         if item_type and item_type != "all":
@@ -1362,6 +1497,9 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         body = await request.json()
         item_type = body.get("item_type", "song")
@@ -1384,6 +1522,9 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         fav_id = request.match_info.get("id")
         await db.execute(
@@ -1397,6 +1538,9 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"playlists": []})
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         rows = await db.fetch(
             """
@@ -1420,6 +1564,9 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         body = await request.json()
         name = body.get("name", "My Playlist").strip()
@@ -1437,15 +1584,32 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         pid = int(request.match_info.get("id"))
+        owner_row = await db.fetchrow("SELECT id FROM user_playlists WHERE id = $1 AND discord_user_id = $2", pid, user["discord_user_id"])
+        if not owner_row:
+            return aiohttp.web.json_response({"error": "Playlist not found"}, status=404)
         await db.execute("DELETE FROM user_playlist_tracks WHERE playlist_id = $1", pid)
         await db.execute("DELETE FROM user_playlists WHERE id = $1 AND discord_user_id = $2", pid, user["discord_user_id"])
         return aiohttp.web.json_response({"success": True})
 
     @classmethod
     async def handle_get_playlist_tracks(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
+        user = await cls.get_session_user(request)
+        if not user:
+            return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
+
         pid = int(request.match_info.get("id"))
+        owner_row = await db.fetchrow("SELECT id FROM user_playlists WHERE id = $1 AND discord_user_id = $2", pid, user["discord_user_id"])
+        if not owner_row:
+            return aiohttp.web.json_response({"error": "Playlist not found"}, status=404)
+
         rows = await db.fetch("SELECT * FROM user_playlist_tracks WHERE playlist_id = $1 ORDER BY position ASC, id ASC", pid)
         tracks = [dict(r) for r in rows]
         return aiohttp.web.json_response({"tracks": tracks})
@@ -1455,8 +1619,15 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         pid = int(request.match_info.get("id"))
+        owner_row = await db.fetchrow("SELECT id FROM user_playlists WHERE id = $1 AND discord_user_id = $2", pid, user["discord_user_id"])
+        if not owner_row:
+            return aiohttp.web.json_response({"error": "Playlist not found"}, status=404)
+
         body = await request.json()
 
         title = body.get("title", "Track")
@@ -1478,9 +1649,17 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
+
+        pid = int(request.match_info.get("id"))
+        owner_row = await db.fetchrow("SELECT id FROM user_playlists WHERE id = $1 AND discord_user_id = $2", pid, user["discord_user_id"])
+        if not owner_row:
+            return aiohttp.web.json_response({"error": "Playlist not found"}, status=404)
 
         track_id = int(request.match_info.get("track_id"))
-        await db.execute("DELETE FROM user_playlist_tracks WHERE id = $1", track_id)
+        await db.execute("DELETE FROM user_playlist_tracks WHERE id = $1 AND playlist_id = $2", track_id, pid)
         return aiohttp.web.json_response({"success": True})
 
     @classmethod
@@ -1492,6 +1671,11 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required. Please log in with Discord."}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
+        if int(user["discord_user_id"]) == 999888777:
+            return aiohttp.web.json_response({"error": "Demo mode cannot import personal playlists. Sign in with Discord."}, status=403)
 
         try:
             body = await request.json()
@@ -1999,6 +2183,11 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
+        if int(user["discord_user_id"]) == 999888777:
+            return aiohttp.web.json_response({"error": "Demo mode cannot control real Discord servers"}, status=403)
 
         pid = int(request.match_info.get("id"))
         playlist_row = await db.fetchrow("SELECT * FROM user_playlists WHERE id = $1 AND discord_user_id = $2", pid, user["discord_user_id"])
@@ -2123,8 +2312,13 @@ class DashboardAPI:
 
     @classmethod
     def _resolve_history_scope(cls, request: aiohttp.web.Request, user: Optional[Dict[str, Any]]):
-        """Builds parameterized guild/user visibility scope shared across History & Analytics."""
+        """Builds strictly isolated guild/user visibility scope shared across History & Analytics."""
         uid = int(user["discord_user_id"]) if user and user.get("discord_user_id") else 0
+        if uid == 999888777:
+            return 999888777, set(), 0, "WHERE (discord_user_id = $1 OR discord_user_id = 0)", 999888777
+        if not uid:
+            return 0, set(), 0, "WHERE 1 = 0 AND discord_user_id = $1", 0
+
         target_guild_id = 0
         try:
             target_guild_id = int(request.query.get("guild_id", 0))
@@ -2132,38 +2326,38 @@ class DashboardAPI:
             pass
 
         bot = request.app.get("bot")
+        bot_guild_ids = {g.id for g in bot.guilds} if bot else set()
         accessible_guild_ids = set()
         if user and user.get("guild_ids"):
-            accessible_guild_ids.update([int(gid) for gid in user.get("guild_ids") if gid])
+            for gid_val in user.get("guild_ids"):
+                try:
+                    gid_int = int(gid_val)
+                    if gid_int in bot_guild_ids:
+                        accessible_guild_ids.add(gid_int)
+                except (TypeError, ValueError):
+                    pass
 
         is_admin = DashboardAuthManager.is_system_admin(uid, bot) if bot and uid else False
         if bot:
             for g in bot.guilds:
-                if is_admin or (uid and g.get_member(uid)) or (target_guild_id and g.id == target_guild_id):
+                if is_admin or (uid and g.get_member(uid)):
                     accessible_guild_ids.add(g.id)
-            if not accessible_guild_ids and not target_guild_id:
-                accessible_guild_ids = {g.id for g in bot.guilds}
+
+        req_target_guild_id = target_guild_id
+        if target_guild_id and not (is_admin or target_guild_id in accessible_guild_ids):
+            target_guild_id = 0
 
         scope = (request.query.get("scope") or "").strip().lower()
-        if target_guild_id and scope == "guild":
-            return uid, accessible_guild_ids, target_guild_id, "WHERE guild_id = $1", target_guild_id
+        if scope == "guild":
+            if target_guild_id:
+                return uid, accessible_guild_ids, target_guild_id, "WHERE guild_id = $1", target_guild_id
+            if req_target_guild_id:
+                return uid, accessible_guild_ids, 0, "WHERE 1 = 0 AND guild_id = $1", req_target_guild_id
 
-        or_clauses = []
-        if uid:
-            or_clauses.append("discord_user_id = $1")
-        else:
-            or_clauses.append("$1 = 0")
-
-        if target_guild_id:
-            accessible_guild_ids.add(target_guild_id)
-
+        or_clauses = ["discord_user_id = $1"]
         if accessible_guild_ids:
             guild_list_str = ",".join(str(int(gid)) for gid in sorted(accessible_guild_ids))
             or_clauses.append(f"guild_id IN ({guild_list_str})")
-
-        # Allow Demo Mode (999888777) or guest test calls to also read public seed records (discord_user_id = 0)
-        if uid in (0, 999888777):
-            or_clauses.append("discord_user_id = 0")
 
         user_clause = f"WHERE ({' OR '.join(or_clauses)})"
         return uid, accessible_guild_ids, target_guild_id, user_clause, uid
@@ -2248,6 +2442,11 @@ class DashboardAPI:
     @classmethod
     async def handle_get_history(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
         user = await cls.get_session_user(request)
+        if not user:
+            return aiohttp.web.json_response({"history": [], "count": 0, "authenticated": False})
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
         timeframe = request.query.get("timeframe", "all")
         query_text = request.query.get("query", "").strip().lower()
         platform_filter = request.query.get("platform", "").strip().lower()
@@ -2300,10 +2499,8 @@ class DashboardAPI:
         # 1. Live currently playing track + active in-memory session queue
         live_entry = None
         session_history = []
-        if bot:
-            search_gids = [target_guild_id] if target_guild_id else list(accessible_guild_ids)
-            if not search_gids:
-                search_gids = [g.id for g in bot.guilds]
+        if bot and uid != 999888777:
+            search_gids = [target_guild_id] if (target_guild_id and target_guild_id in accessible_guild_ids) else list(accessible_guild_ids)
             music_service = MusicService.get_instance()
             for gid in search_gids:
                 g = bot.get_guild(gid)
@@ -2385,9 +2582,16 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
+        uid = int(user["discord_user_id"])
         item_id = int(request.match_info.get("id"))
-        await db.execute("DELETE FROM listening_history WHERE id = $1 AND discord_user_id = $2", item_id, user["discord_user_id"])
+        row = await db.fetchrow("SELECT track_title, track_author FROM listening_history WHERE id = $1 AND discord_user_id = $2", item_id, uid)
+        await db.execute("DELETE FROM listening_history WHERE id = $1 AND discord_user_id = $2", item_id, uid)
+        if row:
+            AutoPlayService.get_instance().remove_history_item_memory(uid, row.get("track_title") or "", row.get("track_author") or "")
         return aiohttp.web.json_response({"success": True})
 
     @classmethod
@@ -2395,9 +2599,14 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
-        await db.execute("DELETE FROM listening_history WHERE discord_user_id = $1", user["discord_user_id"])
-        AutoPlayService.get_instance().clear_history_memory(user["discord_user_id"])
+        uid = int(user["discord_user_id"])
+        await db.execute("DELETE FROM listening_history WHERE discord_user_id = $1", uid)
+        AutoPlayService.get_instance().clear_history_memory(uid)
+        MusicService.get_instance().clear_user_history_from_queues(uid)
         return aiohttp.web.json_response({"success": True})
 
     @classmethod
@@ -2422,6 +2631,9 @@ class DashboardAPI:
                 "live_elapsed": 0,
                 "server_timestamp": time.time()
             })
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         timeframe = request.query.get("timeframe") or request.query.get("days") or "all"
         since_dt = cls._compute_since_dt(timeframe)
@@ -2527,11 +2739,9 @@ class DashboardAPI:
         if bot and hasattr(bot, "latency") and isinstance(bot.latency, (int, float)) and bot.latency > 0:
             live_latency = round(float(bot.latency) * 1000, 1)
 
-        if bot:
+        if bot and uid != 999888777:
             music_service = MusicService.get_instance()
-            search_gids = [target_guild_id] if target_guild_id else list(accessible_guild_ids)
-            if not search_gids:
-                search_gids = [g.id for g in bot.guilds]
+            search_gids = [target_guild_id] if (target_guild_id and target_guild_id in accessible_guild_ids) else list(accessible_guild_ids)
             for gid in search_gids:
                 q = music_service.get_queue(gid)
                 g = bot.get_guild(gid)
@@ -2603,10 +2813,15 @@ class DashboardAPI:
     @classmethod
     async def handle_admin_status(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
         user = await cls.get_session_user(request)
+        if not user:
+            return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
         bot = request.app.get("bot")
 
         # PROTECTED SYSTEM ADMIN CHECK
-        user_id = user["discord_user_id"] if user else 0
+        user_id = int(user["discord_user_id"])
         if not DashboardAuthManager.is_system_admin(user_id, bot):
             return aiohttp.web.json_response({
                 "error": "Forbidden: You do not have SyncInk System Administrator permissions."
@@ -2666,6 +2881,9 @@ class DashboardAPI:
         discord_user_id = None
         user = await cls.get_session_user(request)
         if user:
+            legal_err = await cls._require_legal(user)
+            if legal_err:
+                return legal_err
             raw_id = user.get("discord_user_id") or user.get("id")
             if raw_id:
                 try:
@@ -2673,7 +2891,10 @@ class DashboardAPI:
                 except (ValueError, TypeError):
                     pass
 
-        if not discord_user_id:
+        if discord_user_id == 999888777:
+            return aiohttp.web.json_response({"connected": False, "discord_user_id": 999888777})
+
+        if not discord_user_id and not user:
             user_id_raw = request.query.get("user_id")
             if user_id_raw and user_id_raw.isdigit():
                 discord_user_id = int(user_id_raw)
@@ -2704,7 +2925,6 @@ class DashboardAPI:
                 "discord_user_id": discord_user_id,
                 "spotify_user_id": user_id_display,
                 "display_name": user_display or "Spotify User",
-                "email": user_auth.email,
                 "scope": user_auth.scope,
             })
         return aiohttp.web.json_response({"connected": False, "discord_user_id": discord_user_id})
@@ -2729,7 +2949,15 @@ class DashboardAPI:
                 return aiohttp.web.json_response({"error": "Authentication required. Please log in with Discord first."}, status=401)
             raise aiohttp.web.HTTPFound(f"{base_prefix}/api/auth/discord/login")
 
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            if request.query.get("json") == "true" or "application/json" in request.headers.get("Accept", ""):
+                return legal_err
+            raise aiohttp.web.HTTPFound(f"{base_prefix}/#overview")
+
         discord_user_id = int(raw_id)
+        if discord_user_id == 999888777:
+            return aiohttp.web.json_response({"error": "Demo mode cannot link a Spotify account. Sign in with Discord."}, status=403)
         auth_mgr = SpotifyUserAuthManager.get_instance()
 
         # Determine effective redirect URI matching registered Spotify Developer Settings
@@ -2770,8 +2998,13 @@ class DashboardAPI:
         raw_id = (user.get("discord_user_id") or user.get("id")) if user else None
         if not user or not raw_id:
             return aiohttp.web.json_response({"error": "Authentication required."}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         discord_user_id = int(raw_id)
+        if discord_user_id == 999888777:
+            return aiohttp.web.json_response({"error": "Demo mode cannot unlink a Spotify account."}, status=403)
         auth_mgr = SpotifyUserAuthManager.get_instance()
         unlinked = await auth_mgr.unlink_user(discord_user_id)
         return aiohttp.web.json_response({
@@ -2790,8 +3023,13 @@ class DashboardAPI:
         raw_id = (user.get("discord_user_id") or user.get("id")) if user else None
         if not user or not raw_id:
             return aiohttp.web.json_response({"error": "Authentication required."}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
 
         discord_user_id = int(raw_id)
+        if discord_user_id == 999888777:
+            return aiohttp.web.json_response({"connected": False, "display_name": "Demo", "playlists": [], "total": 0})
         auth_mgr = SpotifyUserAuthManager.get_instance()
         user_auth = await auth_mgr.get_user_auth(discord_user_id)
         playlists = await auth_mgr.get_user_playlists(discord_user_id, limit=50)
@@ -2812,6 +3050,11 @@ class DashboardAPI:
         raw_id = (user.get("discord_user_id") or user.get("id")) if user else None
         if not user or not raw_id:
             return aiohttp.web.json_response({"error": "Authentication required."}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
+        if int(raw_id) == 999888777:
+            return aiohttp.web.json_response({"error": "Demo mode cannot save Spotify playlists. Sign in with Discord."}, status=403)
 
         try:
             body = await request.json()
@@ -2847,6 +3090,11 @@ class DashboardAPI:
         raw_id = (user.get("discord_user_id") or user.get("id")) if user else None
         if not user or not raw_id:
             return aiohttp.web.json_response({"error": "Authentication required."}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
+        if int(raw_id) == 999888777:
+            return aiohttp.web.json_response({"error": "Demo mode cannot remove Spotify playlists."}, status=403)
 
         pid = request.match_info.get("id")
         if not pid:
@@ -2913,6 +3161,7 @@ class DashboardAPI:
         guilds_count = 0
         total_users = 0
         active_voice = 0
+        active_playing = 0
         active_radio = 0
         total_listeners = 0
         queued_tracks_count = 0
@@ -2932,6 +3181,10 @@ class DashboardAPI:
                 vc = getattr(g, "voice_client", None)
                 if vc and callable(getattr(vc, "is_connected", None)) and vc.is_connected() is True:
                     active_voice += 1
+                    is_playing_now = callable(getattr(vc, "is_playing", None)) and vc.is_playing() is True
+                    is_paused_now = callable(getattr(vc, "is_paused", None)) and vc.is_paused() is True
+                    if is_playing_now or is_paused_now:
+                        active_playing += 1
                     channel = getattr(vc, "channel", None)
                     if channel and hasattr(channel, "members"):
                         total_listeners += len([m for m in channel.members if not getattr(m, "bot", False)])
@@ -3086,6 +3339,7 @@ class DashboardAPI:
             "guilds": guilds_count,
             "users": total_users,
             "active_voice": active_voice,
+            "playing_streams": active_playing,
             "active_radio": active_radio,
             "listeners": total_listeners,
             "queued_tracks": queued_tracks_count,
@@ -3115,6 +3369,11 @@ class DashboardAPI:
             req_duration = 0
 
         guild_id_str = (request.query.get("guild_id") or "").strip()
+        user = await cls.get_session_user(request)
+        if user:
+            legal_err = await cls._require_legal(user)
+            if legal_err:
+                return legal_err
         playback_position = 0.0
         is_playing = False
         is_paused = False
@@ -3126,6 +3385,9 @@ class DashboardAPI:
                 gid = int(guild_id_str)
             except (ValueError, TypeError):
                 return aiohttp.web.json_response({"error": "Invalid guild_id"}, status=400)
+
+            if not user:
+                return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
 
             if str(gid).startswith("110000"):
                 from services.web.websocket import DashboardWebSocketManager
@@ -3140,11 +3402,19 @@ class DashboardAPI:
                     req_artist = str(cur.get("author") or "").strip()
                     req_duration = int(cur.get("duration") or 0)
             else:
-                user = await cls.get_session_user(request)
-                if not user and not req_title:
-                    return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
-                queue = MusicService.get_instance().get_queue(gid)
+                uid = int(user["discord_user_id"])
+                if uid == 999888777:
+                    return aiohttp.web.json_response({"error": "Demo mode cannot inspect real server lyrics"}, status=403)
                 guild = bot.get_guild(gid) if bot else None
+                is_admin = DashboardAuthManager.is_system_admin(uid, bot)
+                can_manage = bool(guild and DashboardAuthManager.can_manage_guild(uid, guild))
+                in_guild = bool(guild and (guild.get_member(uid) is not None))
+                if not (is_admin or can_manage or in_guild) and user.get("access_token"):
+                    user_guilds = await DashboardAuthManager.get_instance().fetch_user_guilds(user["access_token"])
+                    in_guild = any(int(g.get("id", 0)) == gid for g in user_guilds)
+                if not (is_admin or can_manage or in_guild):
+                    return aiohttp.web.json_response({"error": "Forbidden"}, status=403)
+                queue = MusicService.get_instance().get_queue(gid)
                 vc = (guild.voice_client if guild else None) or queue.voice_client
                 is_playing = bool(vc and vc.is_connected() and vc.is_playing())
                 is_paused = bool(vc and vc.is_connected() and vc.is_paused())
@@ -3155,16 +3425,6 @@ class DashboardAPI:
                 if cur:
                     is_radio = bool(cur.is_radio or cur.platform == "radio" or queue.active_radio_station)
                     if not req_title:
-                        # Ensure requester belongs to guild before exposing guild track metadata
-                        uid = user["discord_user_id"]
-                        is_admin = DashboardAuthManager.is_system_admin(uid, bot)
-                        can_manage = bool(guild and DashboardAuthManager.can_manage_guild(uid, guild))
-                        in_guild = bool(guild and (guild.get_member(uid) is not None))
-                        if not (is_admin or can_manage or in_guild) and user.get("access_token"):
-                            user_guilds = await DashboardAuthManager.get_instance().fetch_user_guilds(user["access_token"])
-                            in_guild = any(int(g.get("id", 0)) == gid for g in user_guilds)
-                        if not (is_admin or can_manage or in_guild):
-                            return aiohttp.web.json_response({"error": "Forbidden"}, status=403)
                         req_title = (cur.clean_title or cur.title or "").strip()
                         req_artist = (cur.author or "").strip()
                         req_duration = int(cur.duration or 0)
@@ -3261,6 +3521,9 @@ class DashboardAPI:
                 {"error": "Authentication required. Sign in with Discord to use audio filters."},
                 status=401,
             ), {}
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return user, None, None, legal_err, {}
 
         user_id = int(user["discord_user_id"])
         if user_id == 999888777:
@@ -3546,6 +3809,9 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required to save presets."}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
         user_id = int(user["discord_user_id"])
         if user_id == 999888777:
             return aiohttp.web.json_response({"error": "Demo mode cannot save custom presets."}, status=403)
@@ -3580,6 +3846,9 @@ class DashboardAPI:
         user = await cls.get_session_user(request)
         if not user:
             return aiohttp.web.json_response({"error": "Authentication required to delete presets."}, status=401)
+        legal_err = await cls._require_legal(user)
+        if legal_err:
+            return legal_err
         user_id = int(user["discord_user_id"])
         if user_id == 999888777:
             return aiohttp.web.json_response({"error": "Demo mode cannot delete presets."}, status=403)
@@ -3601,3 +3870,211 @@ class DashboardAPI:
             "saved_presets": saved_list,
             "message": f"Deleted preset '{del_info}'.",
         })
+
+    # ------------------ 10. Release Notes, Terms Acceptance & Data Deletion ------------------
+
+    @classmethod
+    async def handle_get_whats_new(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
+        """Returns the current release announcement payload and user seen state."""
+        payload = get_whats_new_payload()
+        user = await cls.get_session_user(request)
+        seen = False
+        seen_version = None
+        if user and int(user.get("discord_user_id") or 0) != 999888777:
+            row = await db.fetchrow(
+                "SELECT whats_new_seen_version FROM user_preferences WHERE discord_user_id = $1",
+                int(user["discord_user_id"]),
+            )
+            seen_version = row.get("whats_new_seen_version") if row else None
+            seen = str(seen_version or "").strip() == WHATS_NEW_VERSION
+        return aiohttp.web.json_response({
+            **payload,
+            "seen": seen,
+            "seen_version": seen_version,
+            "legal_policy_version": LEGAL_POLICY_VERSION,
+        })
+
+    @classmethod
+    async def handle_mark_whats_new_seen(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
+        """Marks the current release notes version as seen for the signed-in user."""
+        version = WHATS_NEW_VERSION
+        try:
+            body = await request.json()
+            if isinstance(body, dict) and body.get("version"):
+                version = str(body["version"]).strip()[:32]
+        except Exception:
+            pass
+
+        user = await cls.get_session_user(request)
+        if user and user.get("discord_user_id") and int(user["discord_user_id"]) != 999888777:
+            uid = int(user["discord_user_id"])
+            await db.execute(
+                """
+                INSERT INTO user_preferences (discord_user_id, whats_new_seen_version, whats_new_seen_at, updated_at)
+                VALUES ($1, $2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                ON CONFLICT (discord_user_id) DO UPDATE SET
+                    whats_new_seen_version = EXCLUDED.whats_new_seen_version,
+                    whats_new_seen_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP;
+                """,
+                uid,
+                version,
+            )
+        return aiohttp.web.json_response({"success": True, "version": version})
+
+    @classmethod
+    async def handle_accept_legal(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
+        """Records explicit acceptance of the current Terms of Use and Privacy Policy."""
+        user = await cls.get_session_user(request)
+        if not user or not user.get("discord_user_id"):
+            return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+
+        try:
+            body = await request.json()
+        except Exception:
+            return aiohttp.web.json_response({"error": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict) or body.get("accepted") is not True:
+            return aiohttp.web.json_response(
+                {"error": "You must check the box agreeing to the Terms of Use and Privacy Policy."},
+                status=400,
+            )
+
+        requested_version = str(body.get("policy_version") or LEGAL_POLICY_VERSION).strip()
+        if requested_version != LEGAL_POLICY_VERSION:
+            return aiohttp.web.json_response(
+                {
+                    "error": "A newer Terms and Privacy Policy version is available. Please review the latest policies.",
+                    "policy_version": LEGAL_POLICY_VERSION,
+                },
+                status=409,
+            )
+
+        uid = int(user["discord_user_id"])
+        session_id = user.get("session_id")
+        if session_id:
+            await db.execute(
+                "UPDATE user_sessions SET legal_accepted_version = $1, legal_accepted_at = CURRENT_TIMESTAMP WHERE session_id = $2",
+                LEGAL_POLICY_VERSION,
+                session_id,
+            )
+
+        if uid != 999888777:
+            await db.execute(
+                """
+                INSERT INTO user_legal_acceptances (discord_user_id, policy_version, accepted_at, updated_at)
+                VALUES ($1, $2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                ON CONFLICT (discord_user_id) DO UPDATE SET
+                    policy_version = EXCLUDED.policy_version,
+                    accepted_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP;
+                """,
+                uid,
+                LEGAL_POLICY_VERSION,
+            )
+
+        refreshed = dict(user)
+        refreshed["legal_accepted_version"] = LEGAL_POLICY_VERSION
+        refreshed["legal_accepted_at"] = datetime.utcnow().isoformat()
+        legal_status = await cls._get_legal_status(refreshed)
+        return aiohttp.web.json_response({"success": True, "legal": legal_status})
+
+    @classmethod
+    async def handle_decline_legal(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
+        """Declining the policies signs the user out and clears their session."""
+        cookie = request.cookies.get("syncink_session")
+        if not cookie:
+            auth_header = request.headers.get("Authorization")
+            if auth_header and auth_header.startswith("Bearer "):
+                cookie = auth_header.split(" ")[1]
+        if cookie:
+            await DashboardAuthManager.get_instance().destroy_session(cookie)
+
+        resp = aiohttp.web.json_response({
+            "success": True,
+            "authenticated": False,
+            "declined": True,
+            "message": "Signed out because the Terms of Use and Privacy Policy were declined.",
+        })
+        resp.del_cookie("syncink_session", path="/")
+        return resp
+
+    @classmethod
+    async def handle_delete_all_user_data(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
+        """Deletes all personal data for the authenticated Discord account across DB, JSON, and RAM."""
+        user = await cls.get_session_user(request)
+        if not user or not user.get("discord_user_id"):
+            return aiohttp.web.json_response({"error": "Authentication required"}, status=401)
+
+        uid = int(user["discord_user_id"])
+        if uid == 999888777:
+            return aiohttp.web.json_response(
+                {
+                    "error": (
+                        "Demo mode uses shared preview data without a personal account. "
+                        "Sign in with Discord to manage or delete personal data."
+                    )
+                },
+                status=403,
+            )
+
+        body = {}
+        try:
+            body = await request.json()
+        except Exception:
+            pass
+        confirm = str(body.get("confirmation") or request.query.get("confirmation") or "").strip().upper()
+        if confirm != "DELETE":
+            return aiohttp.web.json_response(
+                {"error": "Second confirmation required. Send confirmation='DELETE' to delete all personal data."},
+                status=400,
+            )
+
+        deleted_counts: Dict[str, int] = {}
+
+        async def _del(label: str, query: str, *args):
+            res = await db.execute(query, *args)
+            cnt = 0
+            if isinstance(res, str) and res.split() and res.split()[-1].isdigit():
+                cnt = int(res.split()[-1])
+            deleted_counts[label] = cnt
+
+        await _del(
+            "user_playlist_tracks",
+            "DELETE FROM user_playlist_tracks WHERE playlist_id IN (SELECT id FROM user_playlists WHERE discord_user_id = $1)",
+            uid,
+        )
+        await _del("user_playlists", "DELETE FROM user_playlists WHERE discord_user_id = $1", uid)
+        await _del("user_favorites", "DELETE FROM user_favorites WHERE discord_user_id = $1", uid)
+        await _del("user_spotify_playlists", "DELETE FROM user_spotify_playlists WHERE discord_user_id = $1", uid)
+        await _del("spotify_users", "DELETE FROM spotify_users WHERE discord_user_id = $1", uid)
+        await _del("spotify_oauth_states", "DELETE FROM spotify_oauth_states WHERE discord_user_id = $1", uid)
+        await _del("listening_history", "DELETE FROM listening_history WHERE discord_user_id = $1", uid)
+        await _del("user_filter_presets", "DELETE FROM user_filter_presets WHERE discord_user_id = $1", uid)
+        await _del("user_preferences", "DELETE FROM user_preferences WHERE discord_user_id = $1", uid)
+        await _del("user_legal_acceptances", "DELETE FROM user_legal_acceptances WHERE discord_user_id = $1", uid)
+        await _del("user_sessions", "DELETE FROM user_sessions WHERE discord_user_id = $1", uid)
+
+        try:
+            SpotifyUserAuthManager.get_instance()._user_tokens.pop(uid, None)
+        except Exception:
+            pass
+        autoplay_removed = AutoPlayService.get_instance().delete_user_profile(uid)
+        queue_refs_cleared = MusicService.get_instance().purge_user_references(uid)
+
+        resp = aiohttp.web.json_response({
+            "success": True,
+            "message": "All personal SyncInk Radio data has been permanently deleted.",
+            "deleted": deleted_counts,
+            "autoplay_profile_removed": autoplay_removed,
+            "queue_references_cleared": queue_refs_cleared,
+            "retained_scope": (
+                "Server-level settings (guild_settings owned by Discord servers), anonymized active queue "
+                "playback until the current track ends, and standard process stdout console logs "
+                "controlled by the hosting platform are outside personal account storage."
+            ),
+            "manual_support_sla_days": DATA_DELETION_SLA_DAYS,
+            "contact_email": SUPPORT_EMAIL,
+            "support_server_url": SUPPORT_SERVER_URL,
+        })
+        resp.del_cookie("syncink_session", path="/")
+        return resp
