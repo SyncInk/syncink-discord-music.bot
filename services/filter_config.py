@@ -228,7 +228,7 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "spatial_8d": FilterPreset(
         id="spatial_8d",
         name="Spatial 8D",
-        description="Smooth 360-degree stereo movement. Best with headphones.",
+        description="Smooth 360-degree stereo movement.",
         category="Spatial & Venue",
         emoji="<:filter_spatial8d:1582891367376494743>",
         headphones_recommended=True,
@@ -242,7 +242,7 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "concert_hall": FilterPreset(
         id="concert_hall",
         name="Concert Hall",
-        description="Warm hall reverb and light stereo width. Best with headphones.",
+        description="Warm hall reverb and light stereo width.",
         category="Spatial & Venue",
         emoji="<:filter_concert_hall:1582891369662386256>",
         headphones_recommended=True,
@@ -256,7 +256,7 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "live_arena": FilterPreset(
         id="live_arena",
         name="Live Arena",
-        description="Big stadium echo and room reverb. Best with headphones.",
+        description="Big stadium echo and room reverb.",
         category="Spatial & Venue",
         emoji="<:filter_live_arena:1582891375828144158>",
         headphones_recommended=True,
@@ -370,7 +370,7 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "slowed_reverie": FilterPreset(
         id="slowed_reverie",
         name="Slowed Reverie",
-        description="Slow dreamy 0.85x pace with reverb. Best with headphones.",
+        description="Slow dreamy 0.85x pace with reverb.",
         category="Mood & Tempo",
         emoji="<:filter_slowed_reverie:1582891395738243134>",
         headphones_recommended=True,
@@ -404,7 +404,7 @@ FILTER_PRESETS: Dict[str, FilterPreset] = {
     "cinematic": FilterPreset(
         id="cinematic",
         name="Cinematic",
-        description="Wide theater soundstage and deep bass. Best with headphones.",
+        description="Wide theater soundstage and deep bass.",
         category="Spatial & Venue",
         emoji="<:filter_cinematic:1582891403472805888>",
         headphones_recommended=True,

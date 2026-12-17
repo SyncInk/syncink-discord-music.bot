@@ -2067,6 +2067,66 @@ class AutoPlayControlCenterView(discord.ui.View):
         )
         await interaction.response.send_message(embed=p_embed, ephemeral=True)
 
+class FilterStatusLayoutView(discord.ui.LayoutView):
+    """Discord Components V2 status card shown when an audio filter preset is applied or disabled."""
+
+    def __init__(
+        self,
+        music_cog: 'Music',
+        guild_id: int,
+        res: Dict[str, Any],
+        preset_label: Optional[str] = None,
+    ):
+        super().__init__(timeout=180.0)
+        fid = (res.get("filter_id") or "off").strip().lower()
+        preset = FILTER_PRESETS.get(fid)
+        if fid == "off":
+            title_line = "### Audio Filter: Off (Clean Default)"
+            desc_line = "Natural 48 kHz streaming with post-gain clipping protection."
+        elif fid == "custom":
+            disp_name = preset_label or res.get("name") or "Custom Mix"
+            title_line = f"### Audio Filter Active: {disp_name}"
+            desc_line = "Personalized EQ and spatial mix with post-gain limiter protection."
+        else:
+            disp_name = preset_label or (preset.name if preset else res.get("name", fid))
+            title_line = f"### Audio Filter Active: {disp_name}"
+            desc_line = preset.description if preset else "Studio audio effect active."
+
+        sec = discord.ui.Section(
+            discord.ui.TextDisplay(f"{title_line}\n{desc_line}"),
+            accessory=discord.ui.Thumbnail(get_filter_thumbnail_url(fid)),
+        )
+        sep = discord.ui.Separator(visible=True, spacing=discord.enums.SeparatorSpacing.small)
+
+        spd = float(res.get("speed", 1.0) or 1.0)
+        footer_lines = []
+        if fid == "off":
+            if res.get("switched_live"):
+                pos_s = float(res.get("position") or 0.0)
+                if pos_s > 0:
+                    footer_lines.append(f"-# Speed: 1.00x • Seamlessly switched at {format_duration(int(pos_s))}")
+                else:
+                    footer_lines.append("-# Speed: 1.00x • Applied smoothly to live playback")
+            else:
+                footer_lines.append("-# Speed: 1.00x • Natural transparent audio")
+        else:
+            if res.get("switched_live"):
+                pos_s = float(res.get("position") or 0.0)
+                if pos_s > 0:
+                    footer_lines.append(f"-# Speed: {spd:.2f}x • Seamlessly switched at {format_duration(int(pos_s))}")
+                else:
+                    footer_lines.append(f"-# Speed: {spd:.2f}x • Applied smoothly to live playback")
+            else:
+                footer_lines.append(f"-# Speed: {spd:.2f}x • Ready for playback")
+            if res.get("headphones_recommended"):
+                footer_lines.append("-# Best with headphones")
+            if res.get("speed_disabled_for_live"):
+                footer_lines.append("-# Live radio stream: speed and pitch locked at 1.00x")
+
+        footer = discord.ui.TextDisplay("\n".join(footer_lines))
+        self.add_item(discord.ui.Container(sec, sep, footer, accent_color=BRAND_COLOR))
+
+
 class CustomPresetSaveModal(discord.ui.Modal, title="Save Custom Filter Preset"):
     """Name-only modal so users never need to type raw numbers."""
 
@@ -2096,21 +2156,29 @@ class CustomPresetSaveModal(discord.ui.Modal, title="Save Custom Filter Preset")
         self.custom_view.build_components()
         if self.custom_view.message:
             try:
-                await self.custom_view.message.edit(embed=self.custom_view._build_embed(), view=self.custom_view)
+                await self.custom_view.message.edit(view=self.custom_view)
             except Exception:
                 pass
 
+        res_saved = {
+            "filter_id": "custom",
+            "name": info,
+            "speed": norm.get("speed", 1.0),
+            "headphones_recommended": bool(norm.get("rotation", 0.0) > 0.05 or norm.get("width", 0.0) > 0.25),
+        }
         await interaction.response.send_message(
-            embed=make_success_embed(
-                f"### {Emojis.APPROVED} Saved Preset **{info}**\n"
-                f"{Emojis.S_ARROW} `{get_preset_display_name('custom', norm)}`"
+            view=FilterStatusLayoutView(
+                self.custom_view.music_cog,
+                self.custom_view.guild_id,
+                res_saved,
+                preset_label=f"Saved: {info}",
             ),
             ephemeral=True,
         )
 
 
-class CustomFilterView(discord.ui.View):
-    """Interactive one-setting-at-a-time custom filter studio with - / + buttons, Reset, Save, and Back."""
+class CustomFilterView(discord.ui.LayoutView):
+    """Components V2 Custom Studio with - / + buttons, Reset, Save, Load/Delete, and Back."""
 
     def __init__(
         self,
@@ -2150,48 +2218,22 @@ class CustomFilterView(discord.ui.View):
             return False
         return True
 
-    def _build_embed(self) -> discord.Embed:
-        f_emoji = get_filter_emoji_tag("custom")
-        step, sel_lbl, _, sel_desc = CUSTOM_FILTER_STEPS[self.selected_param]
-        lo, hi, _ = CUSTOM_FILTER_LIMITS[self.selected_param]
-        cur_val_str = format_custom_param_value(self.selected_param, self.params[self.selected_param])
-        is_neutral = all(abs(self.params[k] - dft) <= 1e-3 for k, (_, _, dft) in CUSTOM_FILTER_LIMITS.items())
-        hp_note = ""
-        if self.params.get("rotation", 0.0) > 0.05 or self.params.get("width", 0.0) > 0.25:
-            hp_note = f" {Emojis.AUDIA_AI} *(Best with headphones)*"
-
-        lines = [
-            f"### {f_emoji} Custom Audio Filter Studio{hp_note}",
-            f"{Emojis.S_ARROW} **Selected Setting:** **{sel_lbl}** (`{cur_val_str}`) — {sel_desc}",
-            f"{Emojis.S_ARROW} Pick any setting below and tap **-** or **+** (step `{step:g}`, limits `{lo:g}..{hi:g}`).",
-            "",
-        ]
-        for key in CUSTOM_FILTER_LIMITS:
-            _, lbl, _, _ = CUSTOM_FILTER_STEPS[key]
-            val_s = format_custom_param_value(key, self.params[key])
-            if key == self.selected_param:
-                lines.append(f"{Emojis.FILTER_CTRL} **{lbl} (Editing):** `{val_s}`")
-            else:
-                lines.append(f"{Emojis.S_ARROW} **{lbl}:** `{val_s}`")
-
-        lines.append("")
-        if is_neutral:
-            lines.append(f"-# Status: Clean Default (all settings at neutral). Adjust any setting to apply live.")
-        else:
-            lines.append(f"-# Active Custom Mix: `{get_preset_display_name('custom', self.params)}`")
-        if self.last_result and self.last_result.get("switched_live"):
-            pos_s = float(self.last_result.get("position") or 0.0)
-            spd = float(self.last_result.get("speed") or 1.0)
-            if pos_s > 0:
-                lines.append(f"-# Live playback at `{spd:.2f}x` • Seamlessly updated at `{format_duration(int(pos_s))}`.")
-
-        embed = discord.Embed(description="\n".join(lines), color=BRAND_COLOR)
-        embed.set_thumbnail(url=get_filter_thumbnail_url("custom"))
-        return embed
-
     def build_components(self):
         self.clear_items()
         c_partial = get_filter_partial_emoji("custom")
+        _, sel_lbl, _, _ = CUSTOM_FILTER_STEPS[self.selected_param]
+        lo, hi, _ = CUSTOM_FILTER_LIMITS[self.selected_param]
+        cur_val = self.params[self.selected_param]
+        cur_val_str = format_custom_param_value(self.selected_param, cur_val)
+
+        header_text = (
+            f"### Custom Audio Filter\n"
+            f"Selected: **{sel_lbl}** ({cur_val_str}, limits {lo:g} to {hi:g})"
+        )
+        sec = discord.ui.Section(
+            discord.ui.TextDisplay(header_text),
+            accessory=discord.ui.Thumbnail(get_filter_thumbnail_url("custom")),
+        )
 
         param_options = []
         for key in CUSTOM_FILTER_LIMITS:
@@ -2199,7 +2241,7 @@ class CustomFilterView(discord.ui.View):
             val_s = format_custom_param_value(key, self.params[key])
             param_options.append(
                 discord.SelectOption(
-                    label=f"{lbl} — {val_s}"[:100],
+                    label=f"{lbl} ({val_s})"[:100],
                     value=key,
                     description=short_desc[:100],
                     emoji=c_partial,
@@ -2208,62 +2250,53 @@ class CustomFilterView(discord.ui.View):
             )
 
         self.param_select = discord.ui.Select(
-            placeholder="Pick setting to adjust with - / + ...",
+            placeholder="Choose setting to adjust...",
             min_values=1,
             max_values=1,
             options=param_options,
-            row=0,
         )
         self.param_select.callback = self.on_param_select
-        self.add_item(self.param_select)
-
-        lo, hi, _ = CUSTOM_FILTER_LIMITS[self.selected_param]
-        cur_val = self.params[self.selected_param]
 
         self.btn_minus = discord.ui.Button(
             label="-",
             style=discord.ButtonStyle.secondary,
             disabled=(cur_val <= lo + 1e-6),
-            row=1,
         )
         self.btn_minus.callback = self.on_minus
-        self.add_item(self.btn_minus)
 
         self.btn_plus = discord.ui.Button(
             label="+",
             style=discord.ButtonStyle.primary,
             disabled=(cur_val >= hi - 1e-6),
-            row=1,
         )
         self.btn_plus.callback = self.on_plus
-        self.add_item(self.btn_plus)
 
         self.btn_reset = discord.ui.Button(
             label="Reset",
             style=discord.ButtonStyle.danger,
             emoji=get_filter_partial_emoji("off"),
-            row=1,
         )
         self.btn_reset.callback = self.on_reset
-        self.add_item(self.btn_reset)
 
         self.btn_save = discord.ui.Button(
             label="Save",
             style=discord.ButtonStyle.success,
             emoji=EmojiPartials.APPROVED,
-            row=1,
         )
         self.btn_save.callback = self.on_save
-        self.add_item(self.btn_save)
 
         self.btn_back = discord.ui.Button(
             label="Back",
             style=discord.ButtonStyle.secondary,
             emoji=EmojiPartials.PREVIOUS,
-            row=1,
         )
         self.btn_back.callback = self.on_back
-        self.add_item(self.btn_back)
+
+        items: list = [
+            sec,
+            discord.ui.ActionRow(self.param_select),
+            discord.ui.ActionRow(self.btn_minus, self.btn_plus, self.btn_reset, self.btn_save, self.btn_back),
+        ]
 
         if self.saved_presets:
             saved_options = []
@@ -2279,29 +2312,47 @@ class CustomFilterView(discord.ui.View):
                     )
                 )
             self.saved_select = discord.ui.Select(
-                placeholder="Load one of your saved presets...",
+                placeholder="Load saved preset...",
                 min_values=1,
                 max_values=1,
                 options=saved_options,
-                row=2,
             )
             self.saved_select.callback = self.on_load_saved
-            self.add_item(self.saved_select)
+            items.append(discord.ui.ActionRow(self.saved_select))
 
             if self.selected_saved_name and any(p["preset_name"] == self.selected_saved_name for p in self.saved_presets):
                 self.btn_delete_saved = discord.ui.Button(
                     label=f"Delete '{self.selected_saved_name}'"[:80],
                     style=discord.ButtonStyle.danger,
                     emoji=EmojiPartials.DELETE,
-                    row=3,
                 )
                 self.btn_delete_saved.callback = self.on_delete_saved
-                self.add_item(self.btn_delete_saved)
+                items.append(discord.ui.ActionRow(self.btn_delete_saved))
+
+        def _fv(k: str) -> str:
+            return format_custom_param_value(k, self.params[k])
+
+        footer_lines = [
+            f"-# Bass: {_fv('bass')} • Mid: {_fv('mid')} • Treble: {_fv('treble')} • Width: {_fv('width')}",
+            f"-# Speed: {_fv('speed')} • Pitch: {_fv('pitch')} • 8D Rotation: {_fv('rotation')} • Reverb: {_fv('reverb')}",
+        ]
+        if self.params.get("rotation", 0.0) > 0.05 or self.params.get("width", 0.0) > 0.25:
+            footer_lines.append("-# Best with headphones")
+        elif self.last_result and self.last_result.get("speed_disabled_for_live"):
+            footer_lines.append("-# Live radio stream: speed and pitch locked at 1.00x")
+        elif self.last_result and self.last_result.get("switched_live"):
+            pos_s = float(self.last_result.get("position") or 0.0)
+            if pos_s > 0:
+                footer_lines.append(f"-# Switched at {format_duration(int(pos_s))}")
+
+        items.append(discord.ui.Separator(visible=True, spacing=discord.enums.SeparatorSpacing.small))
+        items.append(discord.ui.TextDisplay("\n".join(footer_lines)))
+        self.add_item(discord.ui.Container(*items, accent_color=BRAND_COLOR))
 
     async def on_param_select(self, interaction: discord.Interaction):
         self.selected_param = self.param_select.values[0]
         self.build_components()
-        await interaction.response.edit_message(embed=self._build_embed(), view=self)
+        await interaction.response.edit_message(view=self)
 
     async def _step_and_apply(self, interaction: discord.Interaction, direction: int):
         await interaction.response.defer()
@@ -2312,7 +2363,7 @@ class CustomFilterView(discord.ui.View):
             interaction.guild_id, fid, self.params if fid == "custom" else None
         )
         self.build_components()
-        await interaction.edit_original_response(embed=self._build_embed(), view=self)
+        await interaction.edit_original_response(view=self)
 
     async def on_minus(self, interaction: discord.Interaction):
         await self._step_and_apply(interaction, -1)
@@ -2326,7 +2377,7 @@ class CustomFilterView(discord.ui.View):
         self.selected_saved_name = None
         self.last_result = await self.music_cog.apply_filter_for_guild(interaction.guild_id, "off", None)
         self.build_components()
-        await interaction.edit_original_response(embed=self._build_embed(), view=self)
+        await interaction.edit_original_response(view=self)
 
     async def on_save(self, interaction: discord.Interaction):
         self.message = interaction.message or self.message
@@ -2346,7 +2397,7 @@ class CustomFilterView(discord.ui.View):
         self.selected_saved_name = saved["preset_name"]
         self.last_result = await self.music_cog.apply_filter_for_guild(interaction.guild_id, "custom", self.params)
         self.build_components()
-        await interaction.edit_original_response(embed=self._build_embed(), view=self)
+        await interaction.edit_original_response(view=self)
 
     async def on_delete_saved(self, interaction: discord.Interaction):
         if not self.selected_saved_name:
@@ -2357,7 +2408,7 @@ class CustomFilterView(discord.ui.View):
             self.saved_presets = await FilterService.list_user_presets(self.user_id)
             self.selected_saved_name = None
             self.build_components()
-            await interaction.edit_original_response(embed=self._build_embed(), view=self)
+            await interaction.edit_original_response(view=self)
         else:
             await interaction.followup.send(embed=make_error_embed(description=info, is_warning=True), ephemeral=True)
 
@@ -2370,14 +2421,14 @@ class CustomFilterView(discord.ui.View):
             self.user_id,
             queue.active_filter_id,
             saved,
+            last_result=self.last_result,
             message=interaction.message or self.message,
         )
-        embed = self.music_cog._build_filter_panel_embed(interaction.guild_id)
-        await interaction.response.edit_message(embed=embed, view=panel_view)
+        await interaction.response.edit_message(view=panel_view)
 
 
-class FilterMenuView(discord.ui.View):
-    """Unified interactive audio filter control panel with preset dropdown, Turn Off, and Custom buttons."""
+class FilterMenuView(discord.ui.LayoutView):
+    """Components V2 unified filter panel with preset dropdown, saved presets, Turn Off, and Custom."""
 
     def __init__(
         self,
@@ -2386,6 +2437,8 @@ class FilterMenuView(discord.ui.View):
         user_id: int,
         active_filter_id: str = "off",
         saved_presets: Optional[list] = None,
+        last_result: Optional[Dict[str, Any]] = None,
+        preset_label: Optional[str] = None,
         message: Optional[discord.Message] = None,
     ):
         super().__init__(timeout=180.0)
@@ -2394,72 +2447,116 @@ class FilterMenuView(discord.ui.View):
         self.user_id = user_id
         self.active_filter_id = active_filter_id or "off"
         self.saved_presets = saved_presets or []
+        self.last_result = last_result
+        self.preset_label = preset_label
         self.message = message
+        self.build_components()
+
+    def build_components(self):
+        self.clear_items()
+        queue = self.music_cog.service.get_queue(self.guild_id)
+        fid = self.active_filter_id or getattr(queue, "active_filter_id", "off") or "off"
+        fparams = getattr(queue, "active_filter_params", None)
+        preset = FILTER_PRESETS.get(fid)
+        active_name = self.preset_label or get_preset_display_name(fid, fparams, include_headphone_tag=False)
+
+        if fid == "off":
+            title_line = "### Audio Filter Studio"
+            desc_line = "Active filter: Off (Clean Default)."
+        else:
+            title_line = f"### Audio Filter Studio — {active_name}"
+            desc_line = (
+                preset.description
+                if preset
+                else "Custom EQ and spatial mix active."
+            )
+
+        sec = discord.ui.Section(
+            discord.ui.TextDisplay(f"{title_line}\n{desc_line}"),
+            accessory=discord.ui.Thumbnail(get_filter_thumbnail_url(fid)),
+        )
 
         preset_options = []
-        for fid, preset in list(FILTER_PRESETS.items())[:25]:
-            hp_badge = " (Best with headphones)" if preset.headphones_recommended else ""
-            label = f"{preset.name}{hp_badge}"[:100]
-            desc = preset.description[:100]
+        for pid, p in list(FILTER_PRESETS.items())[:25]:
+            hp_badge = " (Best with headphones)" if p.headphones_recommended else ""
+            label = f"{p.name}{hp_badge}"[:100]
             preset_options.append(
                 discord.SelectOption(
                     label=label,
-                    value=fid,
-                    description=desc,
-                    emoji=get_filter_partial_emoji(fid),
-                    default=(fid == self.active_filter_id),
+                    value=pid,
+                    description=p.description[:100],
+                    emoji=get_filter_partial_emoji(pid),
+                    default=(pid == fid),
                 )
             )
         self.preset_select = discord.ui.Select(
-            placeholder="Select an audio filter preset...",
+            placeholder="Choose an audio filter preset...",
             min_values=1,
             max_values=1,
             options=preset_options,
-            row=0,
         )
         self.preset_select.callback = self.on_preset_select
-        self.add_item(self.preset_select)
+
+        items: list = [sec, discord.ui.ActionRow(self.preset_select)]
 
         if self.saved_presets:
             c_partial = get_filter_partial_emoji("custom")
             custom_options = []
-            for p in self.saved_presets[:25]:
-                pname = p["preset_name"]
+            for sp in self.saved_presets[:25]:
+                pname = sp["preset_name"]
                 custom_options.append(
                     discord.SelectOption(
                         label=pname[:100],
                         value=pname[:100],
-                        description=get_preset_display_name("custom", p["params"])[:100],
+                        description=get_preset_display_name("custom", sp["params"])[:100],
                         emoji=c_partial,
                     )
                 )
             self.custom_select = discord.ui.Select(
-                placeholder="Or load one of your saved custom presets...",
+                placeholder="Or load a saved custom preset...",
                 min_values=1,
                 max_values=1,
                 options=custom_options,
-                row=1,
             )
             self.custom_select.callback = self.on_custom_select
-            self.add_item(self.custom_select)
+            items.append(discord.ui.ActionRow(self.custom_select))
 
         self.btn_off = discord.ui.Button(
             label="Turn Off",
             style=discord.ButtonStyle.secondary,
             emoji=get_filter_partial_emoji("off"),
-            row=2,
         )
         self.btn_off.callback = self.btn_off_callback
-        self.add_item(self.btn_off)
 
         self.btn_custom = discord.ui.Button(
             label="Custom",
             style=discord.ButtonStyle.primary,
             emoji=get_filter_partial_emoji("custom"),
-            row=2,
         )
         self.btn_custom.callback = self.btn_custom_callback
-        self.add_item(self.btn_custom)
+        items.append(discord.ui.ActionRow(self.btn_off, self.btn_custom))
+
+        spd = float((self.last_result or {}).get("speed") or getattr(queue, "active_speed", 1.0) or 1.0)
+        hp_rec = bool((self.last_result or {}).get("headphones_recommended")) or bool(
+            preset.headphones_recommended if preset else (
+                fid == "custom" and isinstance(fparams, dict) and (fparams.get("rotation", 0.0) > 0.05 or fparams.get("width", 0.0) > 0.25)
+            )
+        )
+        status_line = f"-# Active: {active_name} • Speed: {spd:.2f}x"
+        if self.last_result and self.last_result.get("switched_live"):
+            pos_s = float(self.last_result.get("position") or 0.0)
+            if pos_s > 0:
+                status_line += f" • Switched at {format_duration(int(pos_s))}"
+
+        footer_lines = [status_line]
+        if hp_rec and fid == "custom":
+            footer_lines.append("-# Best with headphones")
+        if self.last_result and self.last_result.get("speed_disabled_for_live"):
+            footer_lines.append("-# Live radio stream: speed and pitch locked at 1.00x")
+
+        items.append(discord.ui.Separator(visible=True, spacing=discord.enums.SeparatorSpacing.small))
+        items.append(discord.ui.TextDisplay("\n".join(footer_lines)))
+        self.add_item(discord.ui.Container(*items, accent_color=BRAND_COLOR))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         queue = self.music_cog.service.get_queue(interaction.guild_id) if interaction.guild_id else None
@@ -2479,14 +2576,16 @@ class FilterMenuView(discord.ui.View):
         await interaction.response.defer()
         fid = self.preset_select.values[0]
         self.active_filter_id = fid
-        res = await self.music_cog.apply_filter_for_guild(interaction.guild_id, fid, None)
-        embed = self.music_cog._build_filter_status_embed(interaction.guild_id, res)
-        for opt in self.preset_select.options:
-            opt.default = (opt.value == fid)
+        self.preset_label = None
+        self.last_result = await self.music_cog.apply_filter_for_guild(interaction.guild_id, fid, None)
+        self.build_components()
         try:
-            await interaction.edit_original_response(embed=embed, view=self)
+            await interaction.edit_original_response(view=self)
         except Exception:
-            await interaction.followup.send(embed=embed, ephemeral=True)
+            await interaction.followup.send(
+                view=self.music_cog._build_filter_status_view(interaction.guild_id, self.last_result),
+                ephemeral=True,
+            )
 
     async def on_custom_select(self, interaction: discord.Interaction):
         await interaction.response.defer()
@@ -2501,26 +2600,30 @@ class FilterMenuView(discord.ui.View):
             )
             return
         self.active_filter_id = "custom"
-        res = await self.music_cog.apply_filter_for_guild(interaction.guild_id, "custom", saved["params"])
-        embed = self.music_cog._build_filter_status_embed(interaction.guild_id, res, preset_label=saved["preset_name"])
-        for opt in self.preset_select.options:
-            opt.default = False
+        self.preset_label = saved["preset_name"]
+        self.last_result = await self.music_cog.apply_filter_for_guild(interaction.guild_id, "custom", saved["params"])
+        self.build_components()
         try:
-            await interaction.edit_original_response(embed=embed, view=self)
+            await interaction.edit_original_response(view=self)
         except Exception:
-            await interaction.followup.send(embed=embed, ephemeral=True)
+            await interaction.followup.send(
+                view=self.music_cog._build_filter_status_view(interaction.guild_id, self.last_result, preset_label=saved["preset_name"]),
+                ephemeral=True,
+            )
 
     async def btn_off_callback(self, interaction: discord.Interaction):
         await interaction.response.defer()
         self.active_filter_id = "off"
-        res = await self.music_cog.apply_filter_for_guild(interaction.guild_id, "off", None)
-        embed = self.music_cog._build_filter_status_embed(interaction.guild_id, res)
-        for opt in self.preset_select.options:
-            opt.default = (opt.value == "off")
+        self.preset_label = None
+        self.last_result = await self.music_cog.apply_filter_for_guild(interaction.guild_id, "off", None)
+        self.build_components()
         try:
-            await interaction.edit_original_response(embed=embed, view=self)
+            await interaction.edit_original_response(view=self)
         except Exception:
-            await interaction.followup.send(embed=embed, ephemeral=True)
+            await interaction.followup.send(
+                view=self.music_cog._build_filter_status_view(interaction.guild_id, self.last_result),
+                ephemeral=True,
+            )
 
     async def btn_custom_callback(self, interaction: discord.Interaction):
         queue = self.music_cog.service.get_queue(interaction.guild_id)
@@ -2534,7 +2637,7 @@ class FilterMenuView(discord.ui.View):
             saved_presets=saved,
             message=interaction.message or self.message,
         )
-        await interaction.response.edit_message(embed=cview._build_embed(), view=cview)
+        await interaction.response.edit_message(view=cview)
 
 
 class Music(commands.Cog):
@@ -5979,58 +6082,13 @@ class Music(commands.Cog):
             "speed_disabled_for_live": bool(meta.get("speed_disabled_for_live")),
         }
 
-    def _build_filter_status_embed(
+    def _build_filter_status_view(
         self,
         guild_id: int,
         res: Dict[str, Any],
         preset_label: Optional[str] = None,
-    ) -> discord.Embed:
-        fid = res.get("filter_id", "off")
-        name = preset_label or res.get("name", "Off (Clean Default)")
-        if fid == "off":
-            desc = (
-                f"### {Emojis.SYNCINK_MUSIC} Audio Filter: **Off (Clean Default)**\n"
-                f"{Emojis.S_ARROW} Clean bit-transparent 48 kHz streaming with post-gain clipping protection."
-            )
-            return make_success_embed(desc)
-
-        preset = FILTER_PRESETS.get(fid)
-        f_emoji = get_filter_emoji_tag(fid)
-        badge = f" {Emojis.AUDIA_AI} *(Best with headphones)*" if res.get("headphones_recommended") else ""
-        lines = [f"### {f_emoji} Audio Filter Active: **{name}**{badge}"]
-        if preset:
-            lines.append(f"{Emojis.S_ARROW} {preset.description}")
-        lines.append(f"{Emojis.S_ARROW} **Playback Speed:** `{res.get('speed', 1.0):.2f}x`")
-        if res.get("switched_live"):
-            pos_s = float(res.get("position") or 0.0)
-            if pos_s > 0:
-                lines.append(f"{Emojis.S_ARROW} Seamlessly switched at `{format_duration(int(pos_s))}` without dropping the queue.")
-            else:
-                lines.append(f"{Emojis.S_ARROW} Applied smoothly to live playback.")
-        if res.get("speed_disabled_for_live"):
-            lines.append(f"-# {Emojis.RADIO} Live radio stream detected: speed/pitch transforms locked at `1.0x` to prevent buffering.")
-        embed = make_success_embed("\n".join(lines))
-        embed.set_thumbnail(url=get_filter_thumbnail_url(fid))
-        return embed
-
-    def _build_filter_panel_embed(self, guild_id: int) -> discord.Embed:
-        queue = self.service.get_queue(guild_id)
-        fid = getattr(queue, "active_filter_id", "off") or "off"
-        fparams = getattr(queue, "active_filter_params", None)
-        cur_name = get_preset_display_name(fid, fparams, include_headphone_tag=True)
-        active_emoji = get_filter_emoji_tag(fid, prefer_syncink_for_off=True)
-        embed = discord.Embed(
-            title=f"{Emojis.FILTER_CTRL} SyncInk Audio Filter Studio",
-            description=format_discord_emojis(
-                f"{Emojis.S_ARROW} **Active Filter:** {active_emoji} `{cur_name}`\n"
-                f"{Emojis.S_ARROW} Pick a filter below, tap **Turn Off**, or open **Custom** to dial settings with `-` / `+`.\n"
-                f"-# {Emojis.AUDIA_AI} Spatial 8D and wide soundstage filters are marked **Best with headphones**. Use **Mobile Clarity** for phone speakers."
-            ),
-            color=BRAND_COLOR,
-        )
-        if fid != "off":
-            embed.set_thumbnail(url=get_filter_thumbnail_url(fid))
-        return embed
+    ) -> FilterStatusLayoutView:
+        return FilterStatusLayoutView(self, guild_id, res, preset_label=preset_label)
 
     @app_commands.command(name="filter", description="Open the interactive audio filter control panel, or pick a preset/off/custom.")
     @app_commands.describe(preset="Optional preset, Off, Custom, or saved preset (leave empty for panel)")
@@ -6055,9 +6113,8 @@ class Music(commands.Cog):
 
         saved = await FilterService.list_user_presets(interaction.user.id)
         if not preset:
-            embed = self._build_filter_panel_embed(interaction.guild_id)
             view = FilterMenuView(self, interaction.guild_id, interaction.user.id, queue.active_filter_id, saved)
-            await interaction.response.send_message(embed=embed, view=view)
+            await interaction.response.send_message(view=view)
             try:
                 view.message = await interaction.original_response()
             except Exception:
@@ -6068,7 +6125,7 @@ class Music(commands.Cog):
         if raw_p.lower() == "custom":
             cur_params = queue.active_filter_params if queue.active_filter_id == "custom" else {}
             cview = CustomFilterView(self, interaction.guild_id, interaction.user.id, params=cur_params, saved_presets=saved)
-            await interaction.response.send_message(embed=cview._build_embed(), view=cview)
+            await interaction.response.send_message(view=cview)
             try:
                 cview.message = await interaction.original_response()
             except Exception:
@@ -6087,7 +6144,7 @@ class Music(commands.Cog):
                 return
             res = await self.apply_filter_for_guild(interaction.guild_id, "custom", usaved["params"])
             await interaction.followup.send(
-                embed=self._build_filter_status_embed(interaction.guild_id, res, preset_label=usaved["preset_name"]),
+                view=self._build_filter_status_view(interaction.guild_id, res, preset_label=usaved["preset_name"]),
                 ephemeral=True,
             )
             return
@@ -6098,7 +6155,7 @@ class Music(commands.Cog):
             if usaved:
                 res = await self.apply_filter_for_guild(interaction.guild_id, "custom", usaved["params"])
                 await interaction.followup.send(
-                    embed=self._build_filter_status_embed(interaction.guild_id, res, preset_label=usaved["preset_name"]),
+                    view=self._build_filter_status_view(interaction.guild_id, res, preset_label=usaved["preset_name"]),
                     ephemeral=True,
                 )
                 return
@@ -6113,7 +6170,7 @@ class Music(commands.Cog):
             return
 
         res = await self.apply_filter_for_guild(interaction.guild_id, resolved_id, None)
-        await interaction.followup.send(embed=self._build_filter_status_embed(interaction.guild_id, res), ephemeral=True)
+        await interaction.followup.send(view=self._build_filter_status_view(interaction.guild_id, res), ephemeral=True)
 
     @slash_filter.autocomplete("preset")
     async def filter_preset_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
@@ -6154,16 +6211,15 @@ class Music(commands.Cog):
 
         saved = await FilterService.list_user_presets(ctx.author.id)
         if not arg or not arg.strip():
-            embed = self._build_filter_panel_embed(ctx.guild.id)
             view = FilterMenuView(self, ctx.guild.id, ctx.author.id, queue.active_filter_id, saved)
-            view.message = await ctx.send(embed=embed, view=view)
+            view.message = await ctx.send(view=view)
             return
 
         raw = arg.strip()
         if raw.lower() == "custom":
             cur_params = queue.active_filter_params if queue.active_filter_id == "custom" else {}
             cview = CustomFilterView(self, ctx.guild.id, ctx.author.id, params=cur_params, saved_presets=saved)
-            cview.message = await ctx.send(embed=cview._build_embed(), view=cview)
+            cview.message = await ctx.send(view=cview)
             return
 
         if raw.lower().startswith("custom "):
@@ -6186,22 +6242,22 @@ class Music(commands.Cog):
                     params=queue.active_filter_params if queue.active_filter_id == "custom" else {},
                     saved_presets=saved,
                 )
-                cview.message = await ctx.send(embed=cview._build_embed(), view=cview)
+                cview.message = await ctx.send(view=cview)
                 return
             res = await self.apply_filter_for_guild(ctx.guild.id, "custom", normalize_custom_params(parsed))
-            await ctx.send(embed=self._build_filter_status_embed(ctx.guild.id, res), delete_after=20)
+            await ctx.send(view=self._build_filter_status_view(ctx.guild.id, res), delete_after=20)
             return
 
         resolved_id = resolve_preset_id(raw)
         if resolved_id and resolved_id != "custom":
             res = await self.apply_filter_for_guild(ctx.guild.id, resolved_id, None)
-            await ctx.send(embed=self._build_filter_status_embed(ctx.guild.id, res), delete_after=20)
+            await ctx.send(view=self._build_filter_status_view(ctx.guild.id, res), delete_after=20)
             return
 
         usaved = await FilterService.get_user_preset(ctx.author.id, raw)
         if usaved:
             res = await self.apply_filter_for_guild(ctx.guild.id, "custom", usaved["params"])
-            await ctx.send(embed=self._build_filter_status_embed(ctx.guild.id, res, preset_label=usaved["preset_name"]), delete_after=20)
+            await ctx.send(view=self._build_filter_status_view(ctx.guild.id, res, preset_label=usaved["preset_name"]), delete_after=20)
             return
 
         await ctx.send(

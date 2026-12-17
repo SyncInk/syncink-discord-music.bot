@@ -437,12 +437,32 @@ class TestPhase3AudioFilters(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(view.custom_select.options), 1)
         self.assertEqual(view.btn_off.label, "Turn Off")
         self.assertEqual(view.btn_custom.label, "Custom")
-        # Ensure all SelectOptions & Buttons serialize cleanly for Discord API with custom PartialEmojis
+        # Ensure Components V2 LayoutView serializes cleanly with custom PartialEmojis,
+        # single Thumbnail artwork, Separator, and -# subtext without arrow bullets
+        self.assertIsInstance(view, discord.ui.LayoutView)
+        self.assertTrue(view.has_components_v2())
         serialized = view.to_components()
-        self.assertGreaterEqual(len(serialized), 3)
+        self.assertEqual(len(serialized), 1)
+        children = list(view.walk_children())
+        thumbs = [c for c in children if isinstance(c, discord.ui.Thumbnail)]
+        seps = [c for c in children if isinstance(c, discord.ui.Separator)]
+        texts = [c for c in children if isinstance(c, discord.ui.TextDisplay)]
+        self.assertEqual(len(thumbs), 1)
+        self.assertEqual(thumbs[0].media.url, get_filter_thumbnail_url("spatial_8d"))
+        self.assertEqual(len(seps), 1)
+        self.assertGreaterEqual(len(texts), 2)
+        self.assertTrue(texts[0].content.startswith("### "))
+        self.assertNotIn("<:filter_", texts[0].content)
+        self.assertNotIn("Audia_AI", texts[0].content)
+        for line in texts[-1].content.splitlines():
+            self.assertTrue(line.startswith("-# "), f"Footer line must start with '-# ': {line}")
+        all_text = "\n".join(t.content for t in texts)
+        self.assertNotIn("<:s_arrow:", all_text)
+        self.assertNotIn("Audia_AI", all_text)
         for opt in view.preset_select.options:
             self.assertIsNotNone(opt.emoji.id, f"Option '{opt.value}' missing custom emoji ID")
             self.assertLessEqual(len(opt.description), 100)
+            self.assertNotIn("Best with headphones", opt.description)
 
         # Disconnect via on_voice_state_update -> reconnect via ensure_voice keeps filter & volume!
         gid = 720099
@@ -506,15 +526,42 @@ class TestPhase3AudioFilters(unittest.IsolatedAsyncioTestCase):
         p_max = step_custom_param(p_max, "bass", +1)
         self.assertEqual(p_max["bass"], 12.0)
 
-        # CustomFilterView - / + / Reset / Save / Delete serialization & controls
+        # CustomFilterView - / + / Reset / Save / Delete serialization, limits, & Components V2 layout
         gid = 720888
         cview = music_mod.CustomFilterView(cog, guild_id=gid, user_id=456, params={"bass": 4.0}, selected_param="bass")
+        self.assertIsInstance(cview, discord.ui.LayoutView)
+        self.assertTrue(cview.has_components_v2())
         self.assertEqual(len(cview.param_select.options), len(CUSTOM_FILTER_LIMITS))
         self.assertEqual(cview.btn_minus.label, "-")
         self.assertEqual(cview.btn_plus.label, "+")
+        self.assertFalse(cview.btn_minus.disabled)
+        self.assertFalse(cview.btn_plus.disabled)
         self.assertEqual(cview.btn_reset.label, "Reset")
         self.assertEqual(cview.btn_save.label, "Save")
         self.assertTrue(cview.to_components())
+
+        c_children = list(cview.walk_children())
+        c_thumbs = [c for c in c_children if isinstance(c, discord.ui.Thumbnail)]
+        c_seps = [c for c in c_children if isinstance(c, discord.ui.Separator)]
+        c_texts = [c for c in c_children if isinstance(c, discord.ui.TextDisplay)]
+        self.assertEqual(len(c_thumbs), 1)
+        self.assertEqual(len(c_seps), 1)
+        self.assertGreaterEqual(len(c_texts), 2)
+        self.assertIn("Selected: **Bass** (+4 dB", c_texts[0].content)
+        self.assertNotIn("<:filter_", c_texts[0].content)
+        c_footer_lines = c_texts[-1].content.splitlines()
+        self.assertLessEqual(len(c_footer_lines), 3)
+        for line in c_footer_lines:
+            self.assertTrue(line.startswith("-# "))
+        self.assertNotIn("<:s_arrow:", "\n".join(t.content for t in c_texts))
+
+        # At upper and lower limits, + / - must disable cleanly
+        cview_max = music_mod.CustomFilterView(cog, guild_id=gid, user_id=456, params={"bass": 12.0}, selected_param="bass")
+        self.assertTrue(cview_max.btn_plus.disabled)
+        self.assertFalse(cview_max.btn_minus.disabled)
+        cview_min = music_mod.CustomFilterView(cog, guild_id=gid, user_id=456, params={"bass": -12.0}, selected_param="bass")
+        self.assertTrue(cview_min.btn_minus.disabled)
+        self.assertFalse(cview_min.btn_plus.disabled)
 
         with patch.object(FilterService, "set_guild_filter", new=AsyncMock(side_effect=lambda g, f, pr=None: (f, normalize_custom_params(pr) if f == "custom" else {}))):
             inter_btn = MagicMock(spec=discord.Interaction)
@@ -551,31 +598,56 @@ class TestPhase3AudioFilters(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await cog._has_panel_access(guild, opener, 456))
             self.assertFalse(await cog._has_panel_access(guild, stranger, 456))
 
-        # Filter status embed: custom emojis + large (>=80px) thumbnail artwork + clean NP cards
-        off_embed = cog._build_filter_status_embed(gid, {"filter_id": "off", "name": "Off (Clean Default)"})
-        self.assertIn("<:syncinkmusic:1558918836303044688>", off_embed.description)
-        self.assertIn("<:s_arrow:1573698297728860231>", off_embed.description)
-        self.assertNotIn("✨", off_embed.description)
-        self.assertNotIn(":control_knobs:", off_embed.description)
+        # Filter status Components V2 view: single large Thumbnail, Separator, -# subtext, no stray emojis or arrows
+        off_view = cog._build_filter_status_view(gid, {"filter_id": "off", "name": "Off (Clean Default)"})
+        self.assertIsInstance(off_view, discord.ui.LayoutView)
+        self.assertTrue(off_view.has_components_v2())
+        self.assertTrue(off_view.to_components())
+        off_children = list(off_view.walk_children())
+        off_texts = [c.content for c in off_children if isinstance(c, discord.ui.TextDisplay)]
+        off_thumbs = [c for c in off_children if isinstance(c, discord.ui.Thumbnail)]
+        off_seps = [c for c in off_children if isinstance(c, discord.ui.Separator)]
+        self.assertEqual(len(off_thumbs), 1)
+        self.assertEqual(len(off_seps), 1)
+        self.assertTrue(off_texts[0].startswith("### Audio Filter: Off"))
+        self.assertNotIn("<:filter_", off_texts[0])
+        self.assertNotIn("✨", off_texts[0])
+        self.assertNotIn(":control_knobs:", off_texts[0])
+        for line in off_texts[1].splitlines():
+            self.assertTrue(line.startswith("-# "))
+        self.assertNotIn("<:s_arrow:", "\n".join(off_texts))
 
-        on_embed = cog._build_filter_status_embed(
+        on_view = cog._build_filter_status_view(
             gid,
             {
-                "filter_id": "custom",
-                "name": "Custom (bass=12, rotation=0.4, reverb=0.4)",
+                "filter_id": "spatial_8d",
+                "name": "Spatial 8D",
                 "speed": 1.0,
                 "switched_live": True,
                 "position": 252.0,
                 "headphones_recommended": True,
             },
         )
-        self.assertIn(get_filter_emoji_tag("custom"), on_embed.description)
-        self.assertIn("<:s_arrow:1573698297728860231>", on_embed.description)
-        self.assertNotIn("🎛️", on_embed.description)
-        self.assertNotIn("✨", on_embed.description)
-        self.assertNotIn(":control_knobs:", on_embed.description)
-        self.assertEqual(on_embed.thumbnail.url, get_filter_thumbnail_url("custom"))
-        self.assertIn("size=128", on_embed.thumbnail.url)
+        self.assertIsInstance(on_view, discord.ui.LayoutView)
+        self.assertTrue(on_view.has_components_v2())
+        self.assertTrue(on_view.to_components())
+        on_children = list(on_view.walk_children())
+        on_texts = [c.content for c in on_children if isinstance(c, discord.ui.TextDisplay)]
+        on_thumbs = [c for c in on_children if isinstance(c, discord.ui.Thumbnail)]
+        on_seps = [c for c in on_children if isinstance(c, discord.ui.Separator)]
+        self.assertEqual(len(on_thumbs), 1)
+        self.assertEqual(on_thumbs[0].media.url, get_filter_thumbnail_url("spatial_8d"))
+        self.assertIn("size=128", on_thumbs[0].media.url)
+        self.assertEqual(len(on_seps), 1)
+        self.assertTrue(on_texts[0].startswith("### Audio Filter Active: Spatial 8D"))
+        self.assertNotIn("<:filter_", on_texts[0])
+        self.assertNotIn("🎛️", on_texts[0])
+        self.assertNotIn("Audia_AI", "\n".join(on_texts))
+        self.assertNotIn("<:s_arrow:", "\n".join(on_texts))
+        for line in on_texts[1].splitlines():
+            self.assertTrue(line.startswith("-# "))
+        combined_on = "\n".join(on_texts)
+        self.assertEqual(combined_on.count("Best with headphones"), 1)
 
         # Now Playing player card & /np must NOT display active filter info
         q = cog.service.get_queue(gid)
