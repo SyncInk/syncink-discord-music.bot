@@ -707,6 +707,54 @@ class TestPhase3AudioFilters(unittest.IsolatedAsyncioTestCase):
             await EmojiManager.sync_application_emojis(bot)
         self.assertEqual(post_calls, [], f"Failed REST fetch must not blind-upload duplicates: {post_calls}")
 
+        # Simulate stale REST IDs for player controls -> DEFAULT_KNOWN_EMOJIS must keep user's selected player button emojis!
+        from utils.emojis import EmojiPartials
+        stale_player_items = [
+            {"id": "1573698300668813372", "name": "playbutton", "animated": False},
+            {"id": "1573698303378333716", "name": "pausebutton", "animated": False},
+            {"id": "1573698305849036875", "name": "previous", "animated": False},
+            {"id": "1573698309506342984", "name": "next", "animated": False},
+            {"id": "1558027632740798494", "name": "Queue", "animated": False},
+            {"id": "1558023146932797472", "name": "delete", "animated": False},
+        ] + existing_items
+        class _StaleSession(_MockSession):
+            def get(self, url, headers=None):
+                return _MockResp(200, {"items": stale_player_items})
+
+        with patch("utils.emoji_manager.aiohttp.ClientSession", side_effect=lambda *a, **kw: _StaleSession(200)):
+            await EmojiManager.sync_application_emojis(bot)
+        self.assertEqual(EmojiPartials.PLAY_BUTTON.id, 1558913195119222814)
+        self.assertEqual(EmojiPartials.PAUSE_BUTTON.id, 1558913299221979289)
+        self.assertEqual(EmojiPartials.PREVIOUS.id, 1558917154294997062)
+        self.assertEqual(EmojiPartials.NEXT.id, 1558917288621777016)
+        self.assertEqual(EmojiPartials.QUEUE.id, 1558916019089575936)
+        self.assertEqual(EmojiPartials.DELETE.id, 1558918533214380243)
+        # All 16 filter emojis remain intact with their newly uploaded IDs
+        self.assertEqual(EmojiPartials.FILTER_OFF.id, 1582891358841208923)
+        self.assertEqual(EmojiPartials.FILTER_CUSTOM.id, 1582891408665354381)
+
+        # Verify MusicPlayerLayoutView renders with the exact user-selected player button emojis
+        cog_chk = music_mod.Music(bot)
+        q_chk = cog_chk.service.get_queue(720999)
+        q_chk.current_track = Track(
+            url="https://youtube.com/watch?v=test",
+            title="Test",
+            clean_title="Test",
+            author="Artist",
+            duration=120,
+            stream_url="https://example.com/a.webm",
+            thumbnail="https://example.com/c.jpg",
+            requested_by=SimpleNamespace(id=101),
+            platform="youtube",
+        )
+        pv = music_mod.MusicPlayerLayoutView(cog_chk, q_chk)
+        self.assertEqual(pv.btn_pause_resume.emoji.id, 1558913299221979289)
+        self.assertEqual(pv.btn_prev.emoji.id, 1558917154294997062)
+        self.assertEqual(pv.btn_skip.emoji.id, 1558917288621777016)
+        self.assertEqual(pv.btn_stop.emoji.id, 1558918533214380243)
+        self.assertEqual(pv.btn_queue.emoji.id, 1558916019089575936)
+        cog_chk.service.remove_queue(720999)
+
 
 if __name__ == "__main__":
     unittest.main()

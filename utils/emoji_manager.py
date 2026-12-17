@@ -753,10 +753,9 @@ class EmojiManager:
         # True Application Emojis uploaded above work globally across all servers.
         pass
 
-        # 5. Seed pre-configured known application emojis only if not already returned by live REST
+        # 5. Integrate pre-configured known application emojis (user-specified, always take priority)
         for norm, d in cls.DEFAULT_KNOWN_EMOJIS.items():
-            if norm not in app_emoji_dict:
-                app_emoji_dict[norm] = d
+            app_emoji_dict[norm] = d
 
         # 6. Update global verified registries
         VERIFIED_BOT_EMOJI_IDS.clear()
