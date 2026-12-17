@@ -107,8 +107,12 @@ class TestWebDashboardFilters(AioHTTPTestCase):
             self.assertEqual(resp.status, 200)
             html = await resp.text()
             self.assertIn('id="view-filters"', html)
-            self.assertIn("data-view=\"filters\"", html)
+            self.assertIn('data-view="filters"', html)
             self.assertIn("static/filter-icons/filter_custom.svg", html)
+            self.assertIn("app-viewport", html)
+            self.assertNotIn("flex h-screen", html)
+            self.assertIn('id="filters-eq-curve-svg"', html)
+            self.assertIn('id="filters-studio-action-bar"', html)
 
         # Every single one of the 16 filter SVGs is served at both root and subpath
         for grp in catalog["groups"]:
@@ -119,13 +123,24 @@ class TestWebDashboardFilters(AioHTTPTestCase):
                     body = await svg_resp.text()
                     self.assertIn("<svg", body)
 
-        # Frontend slider release & keyboard guarantees in app.js
+        # CSS mobile touch-action & dynamic viewport guarantees in style.css
+        css_resp = await self.client.request("GET", "/static/style.css")
+        self.assertEqual(css_resp.status, 200)
+        css_text = await css_resp.text()
+        self.assertIn("touch-action: pan-y", css_text)
+        self.assertIn("height: 100dvh", css_text)
+        self.assertIn(".studio-bay", css_text)
+
+        # Frontend slider release, horizontal-drag protection, EQ curve, & keyboard guarantees in app.js
         js_resp = await self.client.request("GET", "/static/app.js")
         self.assertEqual(js_resp.status, 200)
         js_text = await js_resp.text()
         self.assertIn("loadFiltersView", js_text)
         self.assertIn("commitCustomFilterSliders", js_text)
         self.assertIn("syncFiltersStateFromPlayback", js_text)
+        self.assertIn("STUDIO_CONSOLE_BAYS", js_text)
+        self.assertIn("updateFilterEqCurveSVG", js_text)
+        self.assertIn("resetSingleFilterParam", js_text)
         self.assertIn("slider.addEventListener('change'", js_text)
 
     async def test_strict_server_side_auth_membership_and_dj_enforcement(self):

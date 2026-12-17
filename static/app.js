@@ -290,6 +290,9 @@ const state = {
     savedPresets: [],
     draggingKeys: new Set(),
     keyRepeating: new Set(),
+    _pendingApplyCount: 0,
+    _lastLocalCommitAt: 0,
+    _sliderSpecMap: {},
     lastError: null
   },
   radioCountries: [],
@@ -4684,47 +4687,59 @@ function hideFilterErrorBanner() {
   state.filters.lastError = null;
 }
 
-function syncFiltersStateFromPlayback(data) {
+function syncFiltersStateFromPlayback(data, options = {}) {
   if (!data || typeof data !== 'object') return;
-  if (data.active_filter !== undefined) {
-    state.filters.activeFilter = String(data.active_filter || 'off').toLowerCase();
-  }
-  if (data.active_filter_name !== undefined) {
-    state.filters.activeFilterName = String(data.active_filter_name || 'Off (Clean Default)');
-  }
-  if (data.active_speed !== undefined) {
-    state.filters.activeSpeed = Number(data.active_speed || 1.0);
-  }
-  if (data.active_filter_headphones !== undefined) {
-    state.filters.headphonesRecommended = !!data.active_filter_headphones;
-  }
-  if (data.active_filter_speed_locked !== undefined) {
-    state.filters.speedDisabledForLive = !!data.active_filter_speed_locked;
-  }
+  const f = state.filters;
+  const fromLocal = !!options.fromLocalApply;
+  const localBusy = !fromLocal && (
+    f.draggingKeys.size > 0 ||
+    f._pendingApplyCount > 0 ||
+    (Date.now() - (f._lastLocalCommitAt || 0) < 1800)
+  );
+
   if (data.is_live_radio !== undefined) {
-    state.filters.isLiveRadio = !!data.is_live_radio;
+    f.isLiveRadio = !!data.is_live_radio;
   }
   if (data.current_track !== undefined) {
-    state.filters.nothingPlaying = !data.current_track;
-  }
-  if (data.active_filter_params && typeof data.active_filter_params === 'object' && state.filters.draggingKeys.size === 0) {
-    state.filters.activeParams = Object.assign({}, FILTER_DEFAULT_PARAMS, data.active_filter_params);
-    refreshFilterSlidersFromState();
+    f.nothingPlaying = !data.current_track;
   }
 
-  // Update sidebar & mobile nav active filter badge
+  if (!localBusy) {
+    if (data.active_filter !== undefined) {
+      f.activeFilter = String(data.active_filter || 'off').toLowerCase();
+    }
+    if (data.active_filter_name !== undefined) {
+      f.activeFilterName = String(data.active_filter_name || 'Off (Clean Default)');
+    }
+    if (data.active_speed !== undefined) {
+      f.activeSpeed = Number(data.active_speed || 1.0);
+    }
+    if (data.active_filter_headphones !== undefined) {
+      f.headphonesRecommended = !!data.active_filter_headphones;
+    }
+    if (data.active_filter_speed_locked !== undefined) {
+      f.speedDisabledForLive = !!data.active_filter_speed_locked;
+    }
+    if (data.active_filter_params && typeof data.active_filter_params === 'object') {
+      f.activeParams = Object.assign({}, FILTER_DEFAULT_PARAMS, data.active_filter_params);
+      refreshFilterSlidersFromState();
+    }
+  }
+
+  // Update sidebar & mobile nav active filter badge without touching scroll or layout
   ['nav-filter-active-badge', 'mobile-nav-filter-badge'].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
-    if (state.filters.activeFilter && state.filters.activeFilter !== 'off') {
-      el.textContent = state.filters.activeFilter === 'custom' ? 'EQ' : 'ON';
+    if (f.activeFilter && f.activeFilter !== 'off') {
+      const nextBadge = f.activeFilter === 'custom' ? 'EQ' : 'ON';
+      if (el.textContent !== nextBadge) el.textContent = nextBadge;
       el.classList.remove('hidden');
     } else {
       el.classList.add('hidden');
     }
   });
 
-  if (state.currentView === 'filters' && state.filters.loaded) {
+  if (state.currentView === 'filters' && f.loaded) {
     renderFiltersHeaderAndNotices();
     syncFilterCardsVisualState();
     syncCustomStudioLockState();
@@ -4820,16 +4835,19 @@ function renderFiltersHeaderAndNotices() {
   const noticeEl = document.getElementById('filters-notice-banner');
   const offBtn = document.getElementById('btn-filters-turn-off');
 
-  if (svgEl) svgEl.src = getFilterSvgPath(activeId);
+  if (svgEl && svgEl.getAttribute('src') !== getFilterSvgPath(activeId)) {
+    svgEl.src = getFilterSvgPath(activeId);
+  }
   if (headingEl) {
-    headingEl.textContent = activeId === 'off'
-      ? 'Audio Filters — Off (Clean Default)'
-      : `Audio Filter — ${f.activeFilterName || activeId}`;
+    const nextHeading = activeId === 'off'
+      ? 'Off (Clean Default)'
+      : (f.activeFilterName || activeId);
+    if (headingEl.textContent !== nextHeading) headingEl.textContent = nextHeading;
   }
   if (subtitleEl) {
-    let matchedDesc = 'Natural 48 kHz clean default audio. Select a preset or customize your mix live.';
+    let matchedDesc = 'Natural 48 kHz clean audio.';
     if (activeId === 'custom') {
-      matchedDesc = 'Personalized 8-band EQ & spatial studio mix active.';
+      matchedDesc = 'Custom Mixing Desk active.';
     } else {
       for (const grp of f.groups || []) {
         const hit = (grp.filters || []).find(item => item.id === activeId);
@@ -4839,10 +4857,11 @@ function renderFiltersHeaderAndNotices() {
         }
       }
     }
-    subtitleEl.textContent = matchedDesc;
+    if (subtitleEl.textContent !== matchedDesc) subtitleEl.textContent = matchedDesc;
   }
   if (speedEl) {
-    speedEl.textContent = `${Number(f.activeSpeed || 1.0).toFixed(2)}x`;
+    const nextSpd = `${Number(f.activeSpeed || 1.0).toFixed(2)}x`;
+    if (speedEl.textContent !== nextSpd) speedEl.textContent = nextSpd;
   }
   if (hpEl) {
     hpEl.classList.toggle('hidden', !f.headphonesRecommended);
@@ -4858,15 +4877,16 @@ function renderFiltersHeaderAndNotices() {
       tone = 'border-amber-400/35 bg-amber-500/10 text-amber-100';
       msg = f.permissionReason;
     } else if (f.isLiveRadio) {
-      tone = 'border-purple-400/35 bg-purple-500/10 text-purple-100';
-      msg = 'Live Radio Stream active: EQ and spatial effects apply cleanly, while Speed and Pitch stay locked at 1.00x.';
+      tone = 'border-[#8232FC]/40 bg-[#8232FC]/10 text-[#E4E3F0]';
+      msg = 'Live Radio active: Tone & Space apply live; Speed and Pitch stay locked at 1.00x.';
     } else if (f.nothingPlaying) {
-      tone = 'border-brand-primary/35 bg-brand-primary/10 text-[#E4E3F0]';
-      msg = 'Nothing is playing right now — choose a filter to arm it and playback will start with it automatically.';
+      tone = 'border-white/10 bg-[#101014] text-[#D1D0DF]';
+      msg = 'Nothing is playing — select a filter or dial faders to arm for your next track.';
     }
     if (msg) {
-      noticeEl.className = `mt-4 px-4 py-3 rounded-2xl border text-xs sm:text-[13px] flex items-center gap-2.5 ${tone}`;
-      noticeEl.textContent = msg;
+      const nextCls = `mt-3.5 px-3.5 py-2.5 rounded-xl border text-xs flex items-center gap-2.5 ${tone}`;
+      if (noticeEl.className !== nextCls) noticeEl.className = nextCls;
+      if (noticeEl.textContent !== msg) noticeEl.textContent = msg;
       noticeEl.classList.remove('hidden');
     } else {
       noticeEl.classList.add('hidden');
@@ -4882,18 +4902,18 @@ function renderFilterGroupsGrid() {
 
   for (const grp of f.groups || []) {
     const section = document.createElement('section');
-    section.className = 'space-y-3';
+    section.className = 'space-y-2.5';
     section.setAttribute('aria-label', grp.title);
 
     const headerRow = document.createElement('div');
-    headerRow.className = 'flex items-center justify-between px-1';
+    headerRow.className = 'flex items-center justify-between px-0.5';
     headerRow.innerHTML = `
-      <h3 class="text-sm sm:text-base font-bold text-white tracking-tight">${escapeHtml(grp.title)}</h3>
-      <span class="text-[11px] font-mono text-[#8C8B9C]">${(grp.filters || []).length} options</span>`;
+      <h3 class="text-xs font-mono uppercase tracking-wider font-semibold text-[#D1D0DF]">${escapeHtml(grp.title)}</h3>
+      <span class="text-[11px] font-mono text-[#6B6A78]">${(grp.filters || []).length}</span>`;
     section.appendChild(headerRow);
 
     const grid = document.createElement('div');
-    grid.className = 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3';
+    grid.className = 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5';
 
     for (const item of grp.filters || []) {
       const btn = document.createElement('button');
@@ -4908,24 +4928,24 @@ function renderFilterGroupsGrid() {
 
       const svgSrc = BASE_PATH ? `${BASE_PATH}/${item.svg_url}` : item.svg_url;
       const hpTag = item.headphones_recommended
-        ? '<span class="px-1.5 py-0.5 rounded-md bg-white/5 text-[#B882FA] text-[10px] font-medium border border-[#8232FC]/25">Best with headphones</span>'
+        ? '<span class="px-1.5 py-0.5 rounded bg-[#101014] text-[#B882FA] text-[10px] font-medium border border-white/10">Headphones</span>'
         : '';
 
       btn.innerHTML = `
         <div class="w-full flex items-center justify-between gap-2">
-          <div class="w-10 h-10 rounded-xl bg-[#14131a] border border-[#8232FC]/30 flex items-center justify-center p-1.5 shrink-0">
+          <div class="w-9 h-9 rounded-lg bg-[#101014] border border-white/10 flex items-center justify-center p-1.5 shrink-0">
             <img src="${escapeHtml(svgSrc)}" alt="" class="w-full h-full object-contain" aria-hidden="true">
           </div>
           <div class="filter-card-badge-slot flex items-center gap-1.5">
-            ${isLoading ? '<span class="filter-spinner" aria-hidden="true"></span><span class="text-[11px] font-semibold text-[#B882FA]">Applying</span>' : (isActive ? '<span class="px-2 py-0.5 rounded-full bg-[#8232FC] text-white text-[10px] font-bold tracking-wide">ACTIVE</span>' : '')}
+            ${isLoading ? '<span class="filter-spinner" aria-hidden="true"></span><span class="text-[11px] font-mono text-[#B882FA]">Applying</span>' : (isActive ? '<span class="px-2 py-0.5 rounded bg-[#8232FC] text-white text-[10px] font-mono font-bold tracking-wide">ACTIVE</span>' : '')}
           </div>
         </div>
-        <div class="w-full min-w-0 space-y-1">
+        <div class="w-full min-w-0 space-y-0.5">
           <div class="flex flex-wrap items-center gap-1.5">
-            <span class="text-sm font-bold text-white truncate">${escapeHtml(item.name)}</span>
+            <span class="text-sm font-semibold text-white truncate">${escapeHtml(item.name)}</span>
             ${hpTag}
           </div>
-          <p class="text-xs text-[#9E9EAD] leading-snug line-clamp-2">${escapeHtml(item.description)}</p>
+          <p class="text-xs text-[#8C8B9C] leading-snug line-clamp-2">${escapeHtml(item.description)}</p>
         </div>`;
 
       btn.addEventListener('click', () => {
@@ -4959,15 +4979,133 @@ function syncFilterCardsVisualState() {
 
     const slot = btn.querySelector('.filter-card-badge-slot');
     if (slot) {
-      if (isLoading) {
-        slot.innerHTML = '<span class="filter-spinner" aria-hidden="true"></span><span class="text-[11px] font-semibold text-[#B882FA]">Applying</span>';
-      } else if (isActive) {
-        slot.innerHTML = '<span class="px-2 py-0.5 rounded-full bg-[#8232FC] text-white text-[10px] font-bold tracking-wide">ACTIVE</span>';
-      } else {
-        slot.innerHTML = '';
+      const nextMode = isLoading ? 'loading' : (isActive ? 'active' : 'idle');
+      if (slot.dataset.badgeMode !== nextMode) {
+        slot.dataset.badgeMode = nextMode;
+        if (nextMode === 'loading') {
+          slot.innerHTML = '<span class="filter-spinner" aria-hidden="true"></span><span class="text-[11px] font-mono text-[#B882FA]">Applying</span>';
+        } else if (nextMode === 'active') {
+          slot.innerHTML = '<span class="px-2 py-0.5 rounded bg-[#8232FC] text-white text-[10px] font-mono font-bold tracking-wide">ACTIVE</span>';
+        } else {
+          slot.innerHTML = '';
+        }
       }
     }
   });
+}
+
+const STUDIO_CONSOLE_BAYS = [
+  { id: 'tone', title: 'Tone', keys: ['bass', 'mid', 'treble'] },
+  { id: 'time', title: 'Time', keys: ['speed', 'pitch'] },
+  { id: 'space', title: 'Space', keys: ['rotation', 'reverb', 'width'] }
+];
+
+const STUDIO_SHORT_LABELS = {
+  bass: 'Bass',
+  mid: 'Mid',
+  treble: 'Treble',
+  speed: 'Speed',
+  pitch: 'Pitch',
+  rotation: '8D',
+  reverb: 'Reverb',
+  width: 'Width'
+};
+
+function snapFaderValue(spec, rawVal) {
+  const min = Number(spec.min);
+  const max = Number(spec.max);
+  const step = Number(spec.step) || 0.05;
+  const clamped = Math.max(min, Math.min(max, Number(rawVal)));
+  const snapped = min + Math.round((clamped - min) / step) * step;
+  return Math.max(min, Math.min(max, Math.round(snapped * 100) / 100));
+}
+
+function updateFilterEqCurveSVG() {
+  const pathEl = document.getElementById('filters-eq-curve-path');
+  const areaEl = document.getElementById('filters-eq-curve-area');
+  const readoutEl = document.getElementById('filters-eq-readout');
+  const p = state.filters.activeParams || FILTER_DEFAULT_PARAMS;
+  const bass = Number(p.bass || 0);
+  const mid = Number(p.mid || 0);
+  const treble = Number(p.treble || 0);
+
+  if (readoutEl) {
+    readoutEl.textContent = `Bass ${formatFilterParamValue('bass', bass)} · Mid ${formatFilterParamValue('mid', mid)} · Treble ${formatFilterParamValue('treble', treble)}`;
+  }
+  if (!pathEl || !areaEl) return;
+
+  const width = 600;
+  const baseY = 65; // 0 dB centerline
+  const pxPerDb = 4.0; // +-14 dB -> ~9..121px inside 130px viewBox
+  const minF = 20;
+  const maxF = 20000;
+  const logMin = Math.log10(minF);
+  const logSpan = Math.log10(maxF) - logMin;
+  const points = [];
+  const samples = 56;
+
+  for (let i = 0; i <= samples; i++) {
+    const frac = i / samples;
+    const freq = Math.pow(10, logMin + frac * logSpan);
+    const lowShelf = 1.0 / (1.0 + Math.pow(freq / 115.0, 2.2));
+    const midBell = Math.exp(-Math.pow(Math.log10(freq / 1000.0) / 0.42, 2));
+    const highShelf = 1.0 / (1.0 + Math.pow(4200.0 / freq, 2.2));
+    const db = Math.max(-14, Math.min(14, bass * lowShelf + mid * midBell + treble * highShelf));
+    const x = Math.round(frac * width * 10) / 10;
+    const y = Math.round((baseY - db * pxPerDb) * 10) / 10;
+    points.push(`${x},${y}`);
+  }
+
+  const lineD = `M${points.join(' L')}`;
+  const areaD = `${lineD} L${width},${baseY} L0,${baseY} Z`;
+  pathEl.setAttribute('d', lineD);
+  areaEl.setAttribute('d', areaD);
+}
+
+function setSliderVisualAndState(key, value) {
+  const f = state.filters;
+  const spec = f._sliderSpecMap[key];
+  const nextVal = spec ? snapFaderValue(spec, value) : Number(value);
+  f.activeParams[key] = nextVal;
+
+  const channel = document.querySelector(`.studio-channel[data-slider-row="${key}"]`);
+  const slider = document.getElementById(`filter-slider-${key}`);
+  const valEl = document.getElementById(`filter-val-${key}`);
+
+  if (slider && Number(slider.value) !== nextVal) {
+    slider.value = String(nextVal);
+  }
+  if (valEl) {
+    valEl.textContent = formatFilterParamValue(key, nextVal);
+  }
+  if (channel && spec) {
+    const span = Math.max(1e-6, spec.max - spec.min);
+    const pct = Math.max(0, Math.min(100, ((nextVal - spec.min) / span) * 100));
+    const neutralPct = Math.max(0, Math.min(100, ((spec.default - spec.min) / span) * 100));
+    const fillStart = Math.min(pct, neutralPct);
+    const fillSize = Math.abs(pct - neutralPct);
+    channel.style.setProperty('--fader-pct', `${pct.toFixed(2)}%`);
+    channel.style.setProperty('--neutral-pct', `${neutralPct.toFixed(2)}%`);
+    channel.style.setProperty('--fill-start', `${fillStart.toFixed(2)}%`);
+    channel.style.setProperty('--fill-size', `${fillSize.toFixed(2)}%`);
+  }
+  if (key === 'bass' || key === 'mid' || key === 'treble') {
+    updateFilterEqCurveSVG();
+  }
+}
+
+function resetSingleFilterParam(key) {
+  const f = state.filters;
+  if (!f.canControl) {
+    showFilterErrorBanner(f.permissionReason || 'You do not have DJ permission to change filters on this server.');
+    return;
+  }
+  const spec = f._sliderSpecMap[key];
+  const dft = spec ? spec.default : FILTER_DEFAULT_PARAMS[key];
+  if (f.isLiveRadio && (key === 'speed' || key === 'pitch')) return;
+  f._lastLocalCommitAt = Date.now();
+  setSliderVisualAndState(key, dft);
+  commitCustomFilterSliders();
 }
 
 function renderCustomFilterStudio() {
@@ -4976,78 +5114,256 @@ function renderCustomFilterStudio() {
   const f = state.filters;
   grid.innerHTML = '';
 
+  const specByKey = {};
   for (const spec of f.customSpecs || []) {
-    const key = spec.key;
-    const curVal = Number(f.activeParams[key] !== undefined ? f.activeParams[key] : spec.default);
-    const wrap = document.createElement('div');
-    wrap.className = 'p-4 rounded-2xl bg-[#14131a]/85 border border-white/10 space-y-2.5';
-    wrap.dataset.sliderRow = key;
+    specByKey[spec.key] = spec;
+  }
+  f._sliderSpecMap = specByKey;
 
-    wrap.innerHTML = `
-      <div class="flex items-center justify-between gap-2">
-        <div class="min-w-0">
-          <label for="filter-slider-${escapeHtml(key)}" class="block text-sm font-bold text-white">${escapeHtml(spec.label)}</label>
-          <span class="block text-[11px] text-[#8C8B9C] truncate">${escapeHtml(spec.description)}</span>
-        </div>
-        <div class="flex items-center gap-1.5 shrink-0">
-          <span id="filter-live-tag-${escapeHtml(key)}" class="hidden px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 text-[10px] font-semibold">Locked</span>
-          <span id="filter-val-${escapeHtml(key)}" class="px-2.5 py-1 rounded-lg bg-[#8232FC]/20 border border-[#8232FC]/35 text-[#B882FA] font-mono text-xs font-bold tabular-nums">${escapeHtml(formatFilterParamValue(key, curVal))}</span>
-        </div>
-      </div>
-      <input
-        id="filter-slider-${escapeHtml(key)}"
-        type="range"
-        class="filter-range"
-        min="${spec.min}"
-        max="${spec.max}"
-        step="${spec.step}"
-        value="${curVal}"
-        aria-label="${escapeHtml(spec.label)}"
-      >
-      <div class="flex justify-between text-[10px] font-mono text-[#6B6A78] tabular-nums">
-        <span>${escapeHtml(formatFilterParamValue(key, spec.min))}</span>
-        <span>${escapeHtml(formatFilterParamValue(key, spec.default))}</span>
-        <span>${escapeHtml(formatFilterParamValue(key, spec.max))}</span>
+  for (const bay of STUDIO_CONSOLE_BAYS) {
+    const bayEl = document.createElement('div');
+    bayEl.className = 'studio-bay';
+    bayEl.dataset.bay = bay.id;
+    bayEl.innerHTML = `
+      <div class="flex items-center justify-between border-b border-white/10 pb-2">
+        <span class="text-[11px] font-mono uppercase tracking-widest font-semibold text-[#B882FA]">${escapeHtml(bay.title)}</span>
+        <span class="text-[10px] font-mono text-[#6B6A78]">${bay.keys.length} ch</span>
       </div>`;
 
-    const slider = wrap.querySelector('input[type="range"]');
-    slider.addEventListener('pointerdown', () => { f.draggingKeys.add(key); });
-    slider.addEventListener('touchstart', () => { f.draggingKeys.add(key); }, { passive: true });
-    const endDrag = () => { f.draggingKeys.delete(key); };
-    slider.addEventListener('pointerup', endDrag);
-    slider.addEventListener('pointercancel', endDrag);
-    slider.addEventListener('touchend', endDrag);
+    const chList = document.createElement('div');
+    chList.className = 'studio-bay-channels';
 
-    // Move updates ONLY numeric label preview (never calls API while dragging)
-    slider.addEventListener('input', () => {
-      const nextVal = parseFloat(slider.value);
-      f.activeParams[key] = nextVal;
-      const valEl = document.getElementById(`filter-val-${key}`);
-      if (valEl) valEl.textContent = formatFilterParamValue(key, nextVal);
-    });
+    for (const key of bay.keys) {
+      const spec = specByKey[key];
+      if (!spec) continue;
+      const curVal = Number(f.activeParams[key] !== undefined ? f.activeParams[key] : spec.default);
+      const shortLabel = STUDIO_SHORT_LABELS[key] || spec.label;
 
-    // Keyboard repeat hold waits until keyup before applying live
-    slider.addEventListener('keydown', (ev) => {
-      if (ev.repeat && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(ev.key)) {
-        f.keyRepeating.add(key);
-      }
-    });
-    slider.addEventListener('keyup', (ev) => {
-      if (f.keyRepeating.has(key)) {
-        f.keyRepeating.delete(key);
+      const wrap = document.createElement('div');
+      wrap.className = 'studio-channel';
+      wrap.dataset.sliderRow = key;
+
+      wrap.innerHTML = `
+        <div class="studio-channel-head flex items-center justify-between gap-2 w-full">
+          <div class="min-w-0 flex items-center gap-1.5">
+            <label for="filter-slider-${escapeHtml(key)}" class="text-xs font-semibold text-white truncate">${escapeHtml(shortLabel)}</label>
+            <span id="filter-live-tag-${escapeHtml(key)}" class="hidden px-1 py-0.5 rounded bg-amber-500/15 text-amber-200 text-[9px] font-mono">1.00x</span>
+          </div>
+          <span id="filter-val-${escapeHtml(key)}" class="studio-channel-val px-2 py-0.5 rounded bg-[#101014] border border-white/10 text-[#D1D0DF] font-mono text-[11px] font-semibold tabular-nums">${escapeHtml(formatFilterParamValue(key, curVal))}</span>
+        </div>
+        <div class="studio-fader-track" data-fader-track="${escapeHtml(key)}" title="Double-tap or double-click to reset ${escapeHtml(spec.label)}">
+          <input
+            id="filter-slider-${escapeHtml(key)}"
+            type="range"
+            class="studio-fader-input"
+            min="${spec.min}"
+            max="${spec.max}"
+            step="${spec.step}"
+            value="${curVal}"
+            aria-label="${escapeHtml(spec.label)}"
+          >
+          <div class="studio-fader-rail">
+            <div class="studio-fader-neutral-mark" aria-hidden="true"></div>
+            <div class="studio-fader-fill" aria-hidden="true"></div>
+            <div class="studio-fader-cap" aria-hidden="true"></div>
+          </div>
+        </div>
+        <div class="studio-channel-scale md:hidden flex justify-between w-full text-[10px] font-mono text-[#6B6A78] tabular-nums">
+          <span>${escapeHtml(formatFilterParamValue(key, spec.min))}</span>
+          <span>${escapeHtml(formatFilterParamValue(key, spec.default))}</span>
+          <span>${escapeHtml(formatFilterParamValue(key, spec.max))}</span>
+        </div>`;
+
+      const slider = wrap.querySelector('input[type="range"]');
+      const track = wrap.querySelector('.studio-fader-track');
+      let lastTapTime = 0;
+
+      track.addEventListener('dblclick', (ev) => {
+        if (!f.canControl || slider.disabled) return;
+        ev.preventDefault();
+        lastTapTime = 0;
+        resetSingleFilterParam(key);
+      });
+
+      track.addEventListener('pointerdown', (ev) => {
+        if (!f.canControl || slider.disabled) return;
+        if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+
+        const rect = track.getBoundingClientRect();
+        const isVertical = window.matchMedia('(min-width: 768px)').matches;
+
+        if (ev.pointerType === 'touch') {
+          const startX = ev.clientX;
+          const startY = ev.clientY;
+          let mode = 'pending';
+          let movedPx = 0;
+          let scrubOriginX = startX;
+          let scrubOriginY = startY;
+          let scrubBaseVal = Number(f.activeParams[key] !== undefined ? f.activeParams[key] : spec.default);
+          const pid = ev.pointerId;
+
+          const cleanup = () => {
+            window.removeEventListener('pointermove', onTouchMove);
+            window.removeEventListener('pointerup', onTouchEnd);
+            window.removeEventListener('pointercancel', onTouchCancel);
+            wrap.classList.remove('is-scrubbing');
+            f.draggingKeys.delete(key);
+          };
+
+          const onTouchMove = (mv) => {
+            if (mv.pointerId !== pid) return;
+            const dx = mv.clientX - startX;
+            const dy = mv.clientY - startY;
+            const absX = Math.abs(dx);
+            const absY = Math.abs(dy);
+            movedPx = Math.max(movedPx, Math.hypot(dx, dy));
+
+            if (mode === 'scrolling') return;
+            if (mode === 'pending') {
+              if (!isVertical) {
+                if (absY >= 7 && absY > absX * 1.15) {
+                  mode = 'scrolling';
+                  return;
+                }
+                if (absX >= 10 && absX > absY * 1.35) {
+                  mode = 'scrubbing';
+                  scrubOriginX = mv.clientX;
+                  scrubOriginY = mv.clientY;
+                  scrubBaseVal = Number(f.activeParams[key] !== undefined ? f.activeParams[key] : spec.default);
+                  f.draggingKeys.add(key);
+                  f._lastLocalCommitAt = Date.now();
+                  wrap.classList.add('is-scrubbing');
+                  try { track.setPointerCapture(pid); } catch (_) {}
+                }
+              } else {
+                if (absY >= 10 && absY > absX * 1.25) {
+                  mode = 'scrubbing';
+                  scrubOriginX = mv.clientX;
+                  scrubOriginY = mv.clientY;
+                  scrubBaseVal = Number(f.activeParams[key] !== undefined ? f.activeParams[key] : spec.default);
+                  f.draggingKeys.add(key);
+                  f._lastLocalCommitAt = Date.now();
+                  wrap.classList.add('is-scrubbing');
+                } else if (absX >= 8 && absX > absY * 1.2) {
+                  mode = 'scrolling';
+                }
+              }
+            }
+
+            if (mode === 'scrubbing') {
+              const spanPx = !isVertical ? Math.max(120, rect.width) : Math.max(100, rect.height);
+              const deltaPx = !isVertical ? (mv.clientX - scrubOriginX) : (scrubOriginY - mv.clientY);
+              const deltaFrac = deltaPx / spanPx;
+              setSliderVisualAndState(key, scrubBaseVal + deltaFrac * (spec.max - spec.min));
+            }
+          };
+
+          const onTouchEnd = (upEv) => {
+            if (upEv.pointerId !== pid) return;
+            const finalMode = mode;
+            const finalMove = movedPx;
+            cleanup();
+            if (finalMode === 'scrubbing') {
+              f._lastLocalCommitAt = Date.now();
+              commitCustomFilterSliders();
+            } else if (finalMode === 'pending' && finalMove < 10) {
+              const now = Date.now();
+              if (now - lastTapTime <= 320) {
+                lastTapTime = 0;
+                resetSingleFilterParam(key);
+              } else {
+                lastTapTime = now;
+              }
+            }
+          };
+
+          const onTouchCancel = (cEv) => {
+            if (cEv.pointerId !== pid) return;
+            cleanup();
+          };
+
+          window.addEventListener('pointermove', onTouchMove, { passive: true });
+          window.addEventListener('pointerup', onTouchEnd);
+          window.addEventListener('pointercancel', onTouchCancel);
+          return;
+        }
+
+        // Mouse or Pen: immediate drag/click on vertical or horizontal rail
+        ev.preventDefault();
+        try { slider.focus({ preventScroll: true }); } catch (_) {}
+        const pid = ev.pointerId;
+        const calcMouseVal = (clEv) => {
+          const r = track.getBoundingClientRect();
+          const pad = isVertical ? 8 : 12;
+          const frac = isVertical
+            ? (r.bottom - pad - clEv.clientY) / Math.max(1, r.height - pad * 2)
+            : (clEv.clientX - r.left - pad) / Math.max(1, r.width - pad * 2);
+          return spec.min + Math.max(0, Math.min(1, frac)) * (spec.max - spec.min);
+        };
+
+        f.draggingKeys.add(key);
+        f._lastLocalCommitAt = Date.now();
+        wrap.classList.add('is-scrubbing');
+        try { track.setPointerCapture(pid); } catch (_) {}
+        setSliderVisualAndState(key, calcMouseVal(ev));
+
+        const onMouseMove = (mv) => {
+          if (mv.pointerId !== pid) return;
+          setSliderVisualAndState(key, calcMouseVal(mv));
+        };
+        const onMouseDone = (upEv) => {
+          if (upEv.pointerId !== pid) return;
+          window.removeEventListener('pointermove', onMouseMove);
+          window.removeEventListener('pointerup', onMouseDone);
+          window.removeEventListener('pointercancel', onMouseDone);
+          wrap.classList.remove('is-scrubbing');
+          f.draggingKeys.delete(key);
+          f._lastLocalCommitAt = Date.now();
+          commitCustomFilterSliders();
+        };
+        window.addEventListener('pointermove', onMouseMove);
+        window.addEventListener('pointerup', onMouseDone);
+        window.addEventListener('pointercancel', onMouseDone);
+      });
+
+      // Keyboard & programmatic range input synchronization
+      slider.addEventListener('focus', () => wrap.classList.add('is-focused'));
+      slider.addEventListener('blur', () => wrap.classList.remove('is-focused'));
+
+      slider.addEventListener('input', () => {
+        f._lastLocalCommitAt = Date.now();
+        setSliderVisualAndState(key, parseFloat(slider.value));
+      });
+
+      slider.addEventListener('keydown', (ev) => {
+        if (ev.repeat && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(ev.key)) {
+          f.keyRepeating.add(key);
+        }
+      });
+      slider.addEventListener('keyup', () => {
+        if (f.keyRepeating.has(key)) {
+          f.keyRepeating.delete(key);
+          f._lastLocalCommitAt = Date.now();
+          commitCustomFilterSliders();
+        }
+      });
+
+      slider.addEventListener('change', () => {
+        f.draggingKeys.delete(key);
+        if (f.keyRepeating.has(key)) return;
+        f._lastLocalCommitAt = Date.now();
         commitCustomFilterSliders();
-      }
-    });
+      });
 
-    // Standard release event: fires once on mouse/touch release or discrete key/focus commit
-    slider.addEventListener('change', () => {
-      f.draggingKeys.delete(key);
-      if (f.keyRepeating.has(key)) return;
-      commitCustomFilterSliders();
-    });
+      chList.appendChild(wrap);
+    }
 
-    grid.appendChild(wrap);
+    bayEl.appendChild(chList);
+    grid.appendChild(bayEl);
   }
+
+  refreshFilterSlidersFromState();
+  updateFilterEqCurveSVG();
 
   const saveInput = document.getElementById('filter-preset-save-name');
   if (saveInput && !saveInput._filterBound) {
@@ -5066,12 +5382,11 @@ function renderCustomFilterStudio() {
 function refreshFilterSlidersFromState() {
   const f = state.filters;
   for (const key of Object.keys(FILTER_DEFAULT_PARAMS)) {
+    if (f.draggingKeys.has(key)) continue;
     const val = Number(f.activeParams[key] !== undefined ? f.activeParams[key] : FILTER_DEFAULT_PARAMS[key]);
-    const slider = document.getElementById(`filter-slider-${key}`);
-    const valEl = document.getElementById(`filter-val-${key}`);
-    if (slider && !f.draggingKeys.has(key)) slider.value = String(val);
-    if (valEl && !f.draggingKeys.has(key)) valEl.textContent = formatFilterParamValue(key, val);
+    setSliderVisualAndState(key, val);
   }
+  updateFilterEqCurveSVG();
 }
 
 function syncCustomStudioLockState() {
@@ -5083,10 +5398,14 @@ function syncCustomStudioLockState() {
   for (const key of Object.keys(FILTER_DEFAULT_PARAMS)) {
     const slider = document.getElementById(`filter-slider-${key}`);
     const tag = document.getElementById(`filter-live-tag-${key}`);
+    const ch = document.querySelector(`.studio-channel[data-slider-row="${key}"]`);
     const isSpeedParam = (key === 'speed' || key === 'pitch');
     const lockedHere = liveLock && isSpeedParam;
     if (slider) {
       slider.disabled = !f.canControl || lockedHere;
+    }
+    if (ch) {
+      ch.classList.toggle('is-locked', !f.canControl || lockedHere);
     }
     if (tag) {
       tag.classList.toggle('hidden', !lockedHere);
@@ -5154,6 +5473,8 @@ async function applyGuildFilter(filterId, extraPayload = {}) {
 
   hideFilterErrorBanner();
   state.filters.applyingId = filterId;
+  state.filters._pendingApplyCount += 1;
+  state.filters._lastLocalCommitAt = Date.now();
   syncFilterCardsVisualState();
   renderFiltersHeaderAndNotices();
 
@@ -5173,8 +5494,10 @@ async function applyGuildFilter(filterId, extraPayload = {}) {
     }
 
     const data = result.data || {};
+    state.filters._lastLocalCommitAt = Date.now();
     if (data.state) {
-      updatePlaybackState(data.state);
+      state.playback = Object.assign({}, state.playback, data.state);
+      syncFiltersStateFromPlayback(data.state, { fromLocalApply: true });
     }
     if (data.message) {
       showToast(data.message, 'success', { replaceKey: 'filters-status' });
@@ -5186,6 +5509,7 @@ async function applyGuildFilter(filterId, extraPayload = {}) {
     showToast(errMsg, 'error', { replaceKey: 'filters-status' });
     return false;
   } finally {
+    state.filters._pendingApplyCount = Math.max(0, state.filters._pendingApplyCount - 1);
     state.filters.applyingId = null;
     syncFilterCardsVisualState();
     renderFiltersHeaderAndNotices();

@@ -47,9 +47,9 @@
   <script src="https://unpkg.com/lucide@latest"></script>
   
   <!-- Custom Cyber Violet Stylesheet -->
-  <link rel="stylesheet" href="static/style.css?v=3.7.0">
+  <link rel="stylesheet" href="static/style.css?v=3.8.0">
 </head>
-<body class="bg-[#101014] text-white flex h-screen overflow-hidden antialiased select-none font-sans">
+<body class="app-viewport bg-[#101014] text-white flex overflow-hidden antialiased select-none font-sans">
 
   <!-- ==================== DESKTOP SIDEBAR (SLIDABLE / COLLAPSIBLE) ==================== -->
   <aside id="sidebar" class="hidden md:flex relative flex-col w-[264px] bg-[#14131a] border-r border-brand-border/40 px-3.5 pt-4 pb-28 shrink-0 z-[35] select-none overflow-visible">
@@ -469,7 +469,7 @@
     </header>
 
     <!-- Scrollable Viewport (Views) -->
-    <main class="flex-1 overflow-y-auto p-4 sm:p-6 pb-56 sm:pb-64 lg:pb-72">
+    <main id="main-scroll" class="flex-1 overflow-y-auto px-4 pt-4 sm:px-6 sm:pt-6 pb-6 mb-16 md:mb-24 scroll-pb-16">
 
       <!-- ==================== VIEW 1: HOME OVERVIEW ==================== -->
       <section id="view-overview" class="view-panel space-y-6 max-w-7xl mx-auto pb-16">
@@ -1241,104 +1241,127 @@
         </div>
       </section>
 
-      <!-- ==================== VIEW 9: AUDIO FILTERS & CUSTOM STUDIO ==================== -->
+      <!-- ==================== VIEW 9: AUDIO FILTERS & MIXING DESK ==================== -->
       <section id="view-filters" class="view-panel hidden space-y-6 max-w-7xl mx-auto" aria-labelledby="filters-page-heading">
-        <!-- Header & Active Filter Status Card -->
-        <div class="glass-panel p-5 sm:p-6 rounded-3xl border border-brand-primary/30 relative overflow-hidden">
+        <!-- Console Master Status Bar -->
+        <div class="studio-surface p-4 sm:p-5 rounded-2xl border border-white/10">
           <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-            <div class="flex items-start sm:items-center gap-4 min-w-0">
-              <div class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#14131a] border border-[#8232FC]/35 flex items-center justify-center shrink-0 p-2.5 shadow-lg shadow-[#8232FC]/10">
+            <div class="flex items-center gap-3.5 min-w-0">
+              <div class="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-[#101014] border border-white/10 flex items-center justify-center shrink-0 p-2">
                 <img id="filters-active-svg" src="static/filter-icons/filter_off.svg" alt="Active Filter" class="w-full h-full object-contain">
               </div>
               <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-2 mb-1">
-                  <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#8232FC]/20 text-[#B882FA] border border-[#8232FC]/35">
-                    Audio DSP Studio
-                  </span>
-                  <span id="filters-speed-pill" class="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-white/5 text-[#D1D0DF] border border-white/10 tabular-nums">1.00x</span>
-                  <span id="filters-headphones-pill" class="hidden px-2 py-0.5 rounded-full text-[11px] font-semibold bg-purple-500/15 text-[#B882FA] border border-purple-500/30">Best with headphones</span>
+                <div class="flex flex-wrap items-center gap-2 mb-0.5">
+                  <span class="text-[11px] font-mono uppercase tracking-wider text-[#9E9EAD]">Audio Filters</span>
+                  <span id="filters-speed-pill" class="px-2 py-0.5 rounded bg-[#101014] border border-white/10 text-[11px] font-mono font-semibold text-[#D1D0DF] tabular-nums">1.00x</span>
+                  <span id="filters-headphones-pill" class="hidden px-2 py-0.5 rounded bg-[#8232FC]/20 border border-[#8232FC]/40 text-[11px] font-medium text-[#B882FA]">Best with headphones</span>
                 </div>
-                <h2 id="filters-page-heading" class="text-xl sm:text-2xl font-extrabold text-white truncate">Audio Filters</h2>
-                <p id="filters-active-subtitle" class="text-xs sm:text-sm text-[#9E9EAD]">Natural 48 kHz clean default audio. Select a preset or customize your sound live.</p>
+                <h2 id="filters-page-heading" class="text-lg sm:text-xl font-bold text-white truncate tracking-tight">Off (Clean Default)</h2>
+                <p id="filters-active-subtitle" class="text-xs text-[#9E9EAD] truncate">Natural 48 kHz clean audio.</p>
               </div>
             </div>
 
-            <div class="flex flex-wrap items-center gap-2 shrink-0">
-              <button type="button" id="btn-filters-focus-custom" onclick="focusCustomFilterStudio()" class="min-h-[42px] px-4 py-2 rounded-xl text-xs font-semibold bg-[#8232FC]/15 hover:bg-[#8232FC]/30 text-[#B882FA] border border-[#8232FC]/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B882FA]">
-                Custom Studio
+            <div class="flex items-center gap-2 shrink-0">
+              <button type="button" id="btn-filters-focus-custom" onclick="focusCustomFilterStudio()" class="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#8232FC]/15 hover:bg-[#8232FC]/25 text-[#B882FA] border border-[#8232FC]/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B882FA]">
+                Mixing Desk
               </button>
-              <button type="button" id="btn-filters-turn-off" onclick="applyGuildFilter('off')" class="min-h-[42px] px-4 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 text-white border border-white/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B882FA]">
+              <button type="button" id="btn-filters-turn-off" onclick="applyGuildFilter('off')" class="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#101014] hover:bg-white/5 text-white border border-white/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B882FA]">
                 Turn Off
               </button>
             </div>
           </div>
 
           <!-- Contextual Notices (Nothing Playing, Live Radio Lock, Permissions, Errors) -->
-          <div id="filters-notice-banner" role="status" aria-live="polite" class="hidden mt-4 px-4 py-3 rounded-2xl border text-xs sm:text-[13px] flex items-center gap-2.5"></div>
-          <div id="filters-error-banner" role="alert" aria-live="assertive" class="hidden mt-3 px-4 py-3 rounded-2xl border border-rose-500/40 bg-rose-500/10 text-rose-200 text-xs sm:text-[13px] flex items-center justify-between gap-3">
+          <div id="filters-notice-banner" role="status" aria-live="polite" class="hidden mt-3.5 px-3.5 py-2.5 rounded-xl border text-xs flex items-center gap-2.5"></div>
+          <div id="filters-error-banner" role="alert" aria-live="assertive" class="hidden mt-3 px-3.5 py-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 text-xs flex items-center justify-between gap-3">
             <span id="filters-error-text" class="min-w-0 break-words"></span>
             <button type="button" onclick="hideFilterErrorBanner()" class="text-rose-300 hover:text-white shrink-0 px-2 py-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300" aria-label="Dismiss error">&times;</button>
           </div>
         </div>
 
-        <!-- Grouped Filter Preset Cards (Spatial & Live, Enhance, Mood, Tools) -->
-        <div id="filters-groups-container" class="space-y-6">
+        <!-- Preset Bank (Spatial & Live, Enhance, Mood, Tools) -->
+        <div id="filters-groups-container" class="space-y-5">
           <!-- Populated dynamically from /api/servers/{guild_id}/filters -->
         </div>
 
-        <!-- Custom 8-Parameter Studio Panel -->
-        <div id="filters-custom-panel" class="glass-panel p-5 sm:p-6 rounded-3xl border border-brand-primary/35 space-y-5">
-          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-white/10 pb-4">
+        <!-- Custom Audio Studio Mixing Desk -->
+        <div id="filters-custom-panel" class="studio-surface p-4 sm:p-6 rounded-2xl border border-white/10 space-y-5">
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 border-b border-white/10">
             <div class="flex items-center gap-3">
-              <div class="w-10 h-10 rounded-xl bg-[#14131a] border border-[#8232FC]/40 flex items-center justify-center p-2 shrink-0">
+              <div class="w-9 h-9 rounded-lg bg-[#101014] border border-white/10 flex items-center justify-center p-1.5 shrink-0">
                 <img src="static/filter-icons/filter_custom.svg" alt="" class="w-full h-full object-contain" aria-hidden="true">
               </div>
               <div>
-                <h3 class="text-base sm:text-lg font-bold text-white">Custom Audio Studio</h3>
-                <p class="text-xs text-[#9E9EAD]">Adjust any slider and release to apply live without dropping queue or position.</p>
+                <h3 class="text-base sm:text-lg font-bold text-white tracking-tight">Custom Audio Studio</h3>
+                <p class="text-[11px] text-[#8C8B9C]">Release any fader to apply live. Double-tap a control to reset it.</p>
               </div>
             </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <span id="filters-live-lock-chip" class="hidden px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/35 text-amber-200 text-[11px] font-semibold">
-                Live Radio: Speed &amp; Pitch Locked 1.00x
-              </span>
-              <button type="button" id="btn-custom-reset" onclick="resetCustomFilterSliders()" class="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/35 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300">
-                Reset All
+            <span id="filters-live-lock-chip" class="hidden px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/35 text-amber-200 text-[11px] font-medium self-start sm:self-auto">
+              Live Radio: Speed &amp; Pitch Locked 1.00x
+            </span>
+          </div>
+
+          <!-- Live Frequency Response EQ Curve (Bass, Mid, Treble) -->
+          <div class="studio-eq-screen rounded-xl bg-[#101014] border border-white/10 p-3 sm:p-4">
+            <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-2">
+              <span class="text-[11px] font-mono uppercase tracking-wider text-[#8C8B9C] whitespace-nowrap">Tone EQ Curve</span>
+              <span id="filters-eq-readout" class="text-[11px] font-mono text-[#D1D0DF] tabular-nums whitespace-nowrap">Bass 0 dB &middot; Mid 0 dB &middot; Treble 0 dB</span>
+            </div>
+            <svg id="filters-eq-curve-svg" viewBox="0 0 600 130" class="w-full h-24 sm:h-28 block overflow-visible" preserveAspectRatio="none" role="img" aria-label="Live Bass Mid Treble EQ curve">
+              <!-- Decibel & Frequency Gridlines -->
+              <line x1="0" y1="22" x2="600" y2="22" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
+              <line x1="0" y1="65" x2="600" y2="65" stroke="rgba(255,255,255,0.16)" stroke-dasharray="3 4" stroke-width="1"/>
+              <line x1="0" y1="108" x2="600" y2="108" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
+              <line x1="115" y1="8" x2="115" y2="116" stroke="rgba(255,255,255,0.05)" stroke-width="1"/>
+              <line x1="230" y1="8" x2="230" y2="116" stroke="rgba(255,255,255,0.05)" stroke-width="1"/>
+              <line x1="340" y1="8" x2="340" y2="116" stroke="rgba(255,255,255,0.05)" stroke-width="1"/>
+              <line x1="460" y1="8" x2="460" y2="116" stroke="rgba(255,255,255,0.05)" stroke-width="1"/>
+              <path id="filters-eq-curve-area" d="M0,65 L600,65 L600,65 L0,65 Z" fill="rgba(130, 50, 252, 0.16)"/>
+              <path id="filters-eq-curve-path" d="M0,65 L600,65" fill="none" stroke="#8232FC" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <div class="flex justify-between text-[10px] font-mono text-[#6B6A78] pt-1">
+              <span>20 Hz</span>
+              <span>60 Hz</span>
+              <span>250 Hz</span>
+              <span>1 kHz</span>
+              <span>4 kHz</span>
+              <span>16 kHz</span>
+            </div>
+          </div>
+
+          <!-- Grouped Mixing Desk Channels: Tone / Time / Space -->
+          <div id="filters-custom-sliders-grid" class="grid grid-cols-1 lg:grid-cols-[3fr_2fr_3fr] gap-4">
+            <!-- Populated dynamically into Tone, Time, and Space console bays -->
+          </div>
+
+          <!-- Saved Presets Memory Selector -->
+          <div class="pt-3 border-t border-white/10 flex flex-col sm:flex-row sm:items-center gap-2.5">
+            <label for="filter-saved-presets-select" class="text-[11px] font-mono uppercase tracking-wider text-[#8C8B9C] shrink-0">Saved Mixes</label>
+            <div class="flex flex-1 flex-wrap sm:flex-nowrap items-center gap-2">
+              <select id="filter-saved-presets-select" class="flex-1 min-w-0 min-h-[42px] bg-[#101014] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white focus:outline-none focus:border-[#8232FC] focus-visible:ring-2 focus-visible:ring-[#8232FC]">
+                <option value="">No saved presets yet</option>
+              </select>
+              <button type="button" id="btn-custom-load" onclick="loadSelectedCustomFilterPreset()" class="min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#101014] hover:bg-[#8232FC]/20 text-white border border-white/15 hover:border-[#8232FC]/50 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8232FC]">
+                Load
+              </button>
+              <button type="button" id="btn-custom-delete" onclick="deleteSelectedCustomFilterPreset()" class="min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#101014] hover:bg-rose-500/15 text-rose-300 border border-rose-500/30 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300">
+                Delete
               </button>
             </div>
           </div>
 
-          <!-- 8 Sliders Grid -->
-          <div id="filters-custom-sliders-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <!-- Populated dynamically with all 8 parameters -->
-          </div>
-
-          <!-- Saved Presets Bar: Save / Load / Delete -->
-          <div class="pt-4 border-t border-white/10 grid grid-cols-1 lg:grid-cols-2 gap-4 items-end">
-            <div class="space-y-1.5">
-              <label for="filter-preset-save-name" class="block text-xs font-semibold text-[#D1D0DF]">Save Current Mix as Preset</label>
-              <div class="flex items-center gap-2">
-                <input id="filter-preset-save-name" type="text" maxlength="32" placeholder="e.g. Warm Night Drive" autocomplete="off"
-                  class="flex-1 min-w-0 min-h-[42px] bg-[#14131a] border border-brand-primary/30 rounded-xl px-3.5 py-2 text-sm text-white placeholder-[#6B6A78] focus:outline-none focus:border-[#9F5CFC] focus-visible:ring-2 focus-visible:ring-[#B882FA]">
-                <button type="button" id="btn-custom-save" onclick="saveCustomFilterPreset()" class="min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold bg-[#8232FC] hover:bg-[#9F5CFC] text-white transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B882FA]">
-                  Save
-                </button>
-              </div>
-            </div>
-
-            <div class="space-y-1.5">
-              <label for="filter-saved-presets-select" class="block text-xs font-semibold text-[#D1D0DF]">Load or Delete Saved Presets</label>
-              <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                <select id="filter-saved-presets-select" class="flex-1 min-w-0 min-h-[42px] bg-[#14131a] border border-brand-primary/30 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-[#9F5CFC] focus-visible:ring-2 focus-visible:ring-[#B882FA]">
-                  <option value="">No saved presets yet</option>
-                </select>
-                <button type="button" id="btn-custom-load" onclick="loadSelectedCustomFilterPreset()" class="min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold bg-brand-primary/20 hover:bg-brand-primary/40 text-white border border-brand-primary/40 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B882FA]">
-                  Load
-                </button>
-                <button type="button" id="btn-custom-delete" onclick="deleteSelectedCustomFilterPreset()" class="min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold bg-rose-500/15 hover:bg-rose-500/30 text-rose-200 border border-rose-500/35 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300">
-                  Delete
-                </button>
-              </div>
+          <!-- Reachable Action Strip (Docked above bottom player on phones, clean footer row on desktop) -->
+          <div id="filters-studio-action-bar" class="studio-action-dock pt-3 pb-1 border-t border-white/10">
+            <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
+              <button type="button" id="btn-custom-reset" onclick="resetCustomFilterSliders()" class="min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#101014] hover:bg-rose-500/15 text-rose-300 border border-rose-500/35 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300">
+                Reset All
+              </button>
+              <label for="filter-preset-save-name" class="sr-only">Preset name</label>
+              <input id="filter-preset-save-name" type="text" maxlength="32" placeholder="Name mix to save..." autocomplete="off"
+                class="flex-1 min-w-[120px] min-h-[42px] bg-[#101014] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white placeholder-[#6B6A78] focus:outline-none focus:border-[#8232FC] focus-visible:ring-2 focus-visible:ring-[#8232FC]">
+              <button type="button" id="btn-custom-save" onclick="saveCustomFilterPreset()" class="min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold bg-[#8232FC] hover:bg-[#9F5CFC] text-white transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B882FA]">
+                Save
+              </button>
             </div>
           </div>
         </div>
