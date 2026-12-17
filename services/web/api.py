@@ -2,6 +2,7 @@ import os
 import re
 import time
 import json
+import inspect
 import random
 import asyncio
 import urllib.parse
@@ -798,10 +799,13 @@ class DashboardAPI:
                         curr = getattr(curr, "original", None) or getattr(curr, "_source", None) or getattr(curr, "source", None)
 
         elif action == "filter":
+            _, _, _, err_resp, _ = await cls._authorize_guild_filter_access(request, guild_id, require_control=True)
+            if err_resp:
+                return err_resp
             raw_filter = (body.get("filter") or "off").strip()
             custom_params = body.get("params") if isinstance(body.get("params"), dict) else None
             from services.filter_config import resolve_preset_id, normalize_custom_params
-            fid = resolve_preset_id(raw_filter) or ("custom" if custom_params else "off")
+            fid = resolve_preset_id(raw_filter) or ("custom" if custom_params is not None else "off")
             music_cog = bot.get_cog("Music") if bot else None
             if music_cog and hasattr(music_cog, "apply_filter_for_guild"):
                 res = await music_cog.apply_filter_for_guild(
@@ -815,6 +819,7 @@ class DashboardAPI:
                 fid_saved, norm_p = await FilterService.set_guild_filter(guild_id, fid, custom_params)
                 queue.active_filter_id = fid_saved
                 queue.active_filter_params = norm_p
+                queue.filter_loaded = True
 
         elif action == "loop":
             mode = body.get("mode", "off")
@@ -3234,3 +3239,365 @@ class DashboardAPI:
             content_type=content_type,
             headers={"Cache-Control": "public, max-age=3600"},
         )
+
+    # ------------------ Audio Filters & Custom Studio ------------------
+
+    @classmethod
+    async def _authorize_guild_filter_access(
+        cls,
+        request: aiohttp.web.Request,
+        guild_id: int,
+        require_control: bool = True,
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[Any], Optional[Any], Optional[aiohttp.web.Response], Dict[str, Any]]:
+        """
+        Strict server-side verification for Web Dashboard audio filter access:
+        1) Logged-in session required (401)
+        2) Server membership verified against Discord guild (403)
+        3) DJ role / Server Manager / Owner / eligible voice-channel listener check (403)
+        """
+        user = await cls.get_session_user(request)
+        if not user:
+            return None, None, None, aiohttp.web.json_response(
+                {"error": "Authentication required. Sign in with Discord to use audio filters."},
+                status=401,
+            ), {}
+
+        user_id = int(user["discord_user_id"])
+        if user_id == 999888777:
+            return user, None, None, aiohttp.web.json_response(
+                {"error": "Demo mode cannot view or change real Discord server filters."},
+                status=403,
+            ), {}
+
+        bot = request.app.get("bot")
+        guild = bot.get_guild(guild_id) if bot else None
+        if not guild:
+            return user, None, None, aiohttp.web.json_response(
+                {"error": "Server not found on bot instance."},
+                status=404,
+            ), {}
+
+        is_admin = DashboardAuthManager.is_system_admin(user_id, bot)
+        can_manage = DashboardAuthManager.can_manage_guild(user_id, guild)
+        member = guild.get_member(user_id)
+        if not member and callable(getattr(guild, "fetch_member", None)):
+            try:
+                fetched = guild.fetch_member(user_id)
+                if inspect.isawaitable(fetched):
+                    member = await fetched
+            except Exception:
+                member = None
+
+        is_owner = (getattr(guild, "owner_id", None) == user_id)
+        is_member = bool(member or is_owner or can_manage or is_admin)
+        if not is_member:
+            return user, guild, None, aiohttp.web.json_response(
+                {"error": "Forbidden: You must be a member of this Discord server to access audio filters."},
+                status=403,
+            ), {}
+
+        queue = MusicService.get_instance().get_queue(guild_id)
+        vc = getattr(guild, "voice_client", None) or getattr(queue, "voice_client", None)
+        vc_connected = bool(vc and getattr(vc, "is_connected", lambda: False)())
+
+        in_voice = False
+        if member and getattr(member, "voice", None) and getattr(member.voice, "channel", None):
+            vc_ch = getattr(vc, "channel", None) if vc_connected else None
+            if not vc_ch or vc_ch.id == member.voice.channel.id:
+                in_voice = True
+
+        can_control = False
+        perm_reason: Optional[str] = None
+        dj_role_id: Optional[int] = None
+
+        if is_admin or can_manage or is_owner:
+            can_control = True
+        else:
+            try:
+                settings = await SettingsService.get_guild_settings(guild_id)
+                raw_dj = settings.get("dj_role_id")
+                if raw_dj:
+                    dj_cand = int(raw_dj)
+                    get_role_fn = getattr(guild, "get_role", None)
+                    role_obj = get_role_fn(dj_cand) if callable(get_role_fn) else None
+                    if role_obj is not None:
+                        dj_role_id = dj_cand
+                        member_roles = getattr(member, "roles", None) or []
+                        has_dj_role = any(getattr(r, "id", None) == dj_role_id for r in member_roles)
+                        vc_ch = getattr(vc, "channel", None) if vc else None
+                        humans = [m for m in (getattr(vc_ch, "members", None) or []) if not getattr(m, "bot", False)]
+                        solo_in_vc = bool(vc_ch and len(humans) == 1 and getattr(humans[0], "id", None) == user_id)
+                        if has_dj_role or solo_in_vc:
+                            can_control = True
+                        else:
+                            rname = getattr(role_obj, "name", None)
+                            role_label = f"@{rname}" if isinstance(rname, str) and rname else f"role {dj_role_id}"
+                            perm_reason = (
+                                f"Forbidden: DJ role ({role_label}) or Manage Server permission is required to change audio filters."
+                            )
+            except Exception as exc:
+                log.debug(f"[Filters API] DJ permission check error for guild {guild_id}: {exc}")
+
+            if dj_role_id is None:
+                if in_voice:
+                    can_control = True
+                else:
+                    perm_reason = (
+                        "Forbidden: Join the bot's voice channel (or obtain DJ / Manage Server permissions) to change audio filters."
+                    )
+
+        if require_control and not can_control:
+            return user, guild, member, aiohttp.web.json_response(
+                {"error": perm_reason or "Forbidden: Insufficient DJ or voice permissions to change audio filters."},
+                status=403,
+            ), {"can_control": False, "permission_reason": perm_reason}
+
+        perm_info = {
+            "can_control": can_control,
+            "permission_reason": perm_reason,
+            "in_voice": in_voice,
+            "dj_role_id": str(dj_role_id) if dj_role_id else None,
+        }
+        return user, guild, member, None, perm_info
+
+    @classmethod
+    async def handle_get_guild_filters(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
+        """Returns grouped filter catalog, active guild filter/params, playback flags, permissions, and saved user presets."""
+        guild_id_str = request.match_info.get("guild_id")
+        try:
+            guild_id = int(guild_id_str)
+        except (ValueError, TypeError):
+            return aiohttp.web.json_response({"error": "Invalid guild_id"}, status=400)
+
+        user, _, _, err_resp, perm_info = await cls._authorize_guild_filter_access(
+            request, guild_id, require_control=False
+        )
+        if err_resp:
+            return err_resp
+
+        from services.filter_config import (
+            get_dashboard_filter_catalog,
+            build_filter_graph,
+            normalize_custom_params,
+        )
+        from services.filter_service import FilterService
+
+        service = MusicService.get_instance()
+        queue = service.get_queue(guild_id)
+        if not getattr(queue, "filter_loaded", False):
+            fid_db, fparams_db = await FilterService.get_guild_filter(guild_id)
+            queue.active_filter_id = fid_db
+            queue.active_filter_params = fparams_db
+            queue.filter_loaded = True
+
+        active_fid = (getattr(queue, "active_filter_id", "off") or "off").strip().lower()
+        active_params = normalize_custom_params(
+            getattr(queue, "active_filter_params", None) if active_fid == "custom" else {}
+        )
+        current = queue.current_track
+        nothing_playing = current is None
+        is_live_radio = bool(current and (getattr(current, "is_radio", False) or getattr(current, "is_live", False)))
+        _, eff_speed, meta = build_filter_graph(
+            active_fid,
+            active_params if active_fid == "custom" else None,
+            is_live_radio=is_live_radio,
+        )
+
+        saved_presets = await FilterService.list_user_presets(int(user["discord_user_id"]))
+        catalog = get_dashboard_filter_catalog()
+
+        return aiohttp.web.json_response({
+            "guild_id": str(guild_id),
+            "active_filter": active_fid,
+            "active_filter_name": meta.get("name", active_fid),
+            "active_params": active_params,
+            "active_speed": eff_speed,
+            "headphones_recommended": bool(meta.get("headphones_recommended", False)),
+            "speed_disabled_for_live": bool(meta.get("speed_disabled_for_live", False)),
+            "nothing_playing": nothing_playing,
+            "is_live_radio": is_live_radio,
+            "can_control": perm_info.get("can_control", False),
+            "permission_reason": perm_info.get("permission_reason"),
+            "dj_role_id": perm_info.get("dj_role_id"),
+            "groups": catalog["groups"],
+            "custom_params": catalog["custom_params"],
+            "saved_presets": saved_presets,
+        })
+
+    @classmethod
+    async def handle_apply_guild_filter(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
+        """Applies a filter preset, 'custom' params, 'off', or a user's saved preset live and syncs Discord <-> Dashboard."""
+        guild_id_str = request.match_info.get("guild_id")
+        try:
+            guild_id = int(guild_id_str)
+        except (ValueError, TypeError):
+            return aiohttp.web.json_response({"error": "Invalid guild_id"}, status=400)
+
+        try:
+            body = await request.json()
+        except Exception:
+            return aiohttp.web.json_response({"error": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return aiohttp.web.json_response({"error": "Expected JSON object payload"}, status=400)
+
+        user, _, _, err_resp, _ = await cls._authorize_guild_filter_access(
+            request, guild_id, require_control=True
+        )
+        if err_resp:
+            return err_resp
+
+        from services.filter_config import (
+            resolve_preset_id,
+            normalize_custom_params,
+            build_filter_graph,
+        )
+        from services.filter_service import FilterService
+
+        preset_name = (body.get("preset_name") or "").strip()
+        raw_filter = (body.get("filter") or "").strip()
+        raw_params = body.get("params") if isinstance(body.get("params"), dict) else None
+        user_id = int(user["discord_user_id"])
+
+        applied_label: Optional[str] = None
+        if preset_name:
+            saved = await FilterService.get_user_preset(user_id, preset_name)
+            if not saved:
+                return aiohttp.web.json_response(
+                    {"error": f"Saved custom preset '{preset_name}' was not found."},
+                    status=404,
+                )
+            fid = "custom"
+            custom_params = saved["params"]
+            applied_label = saved["preset_name"]
+        elif raw_filter.lower() == "custom" or (not raw_filter and raw_params is not None):
+            fid = "custom"
+            custom_params = normalize_custom_params(raw_params)
+        else:
+            if not raw_filter:
+                return aiohttp.web.json_response({"error": "Specify a filter preset or custom parameters."}, status=400)
+            fid = resolve_preset_id(raw_filter)
+            if not fid:
+                return aiohttp.web.json_response({"error": f"Unknown audio filter '{raw_filter}'."}, status=400)
+            custom_params = normalize_custom_params(raw_params) if fid == "custom" else None
+
+        bot = request.app.get("bot")
+        service = MusicService.get_instance()
+        queue = service.get_queue(guild_id)
+        current = queue.current_track
+        is_live_radio = bool(current and (getattr(current, "is_radio", False) or getattr(current, "is_live", False)))
+        nothing_playing = current is None
+
+        music_cog = bot.get_cog("Music") if bot else None
+        if music_cog and hasattr(music_cog, "apply_filter_for_guild"):
+            res = await music_cog.apply_filter_for_guild(
+                guild_id,
+                fid,
+                custom_params if fid == "custom" else None,
+            )
+        else:
+            fid_saved, saved_params = await FilterService.set_guild_filter(guild_id, fid, custom_params)
+            queue.active_filter_id = fid_saved
+            queue.active_filter_params = saved_params
+            queue.filter_loaded = True
+            _, eff_speed, meta = build_filter_graph(
+                fid_saved,
+                saved_params if fid_saved == "custom" else None,
+                is_live_radio=is_live_radio,
+            )
+            queue.active_speed = eff_speed
+            res = {
+                "filter_id": fid_saved,
+                "name": meta["name"],
+                "speed": eff_speed,
+                "position": 0.0,
+                "switched_live": False,
+                "headphones_recommended": bool(meta.get("headphones_recommended")),
+                "speed_disabled_for_live": bool(meta.get("speed_disabled_for_live")),
+            }
+
+        await DashboardWebSocketManager.get_instance().broadcast_playback_update(guild_id, bot)
+        state = DashboardWebSocketManager.get_instance().serialize_guild_playback(guild_id, bot)
+
+        display_name = applied_label or res.get("name", fid)
+        if res.get("speed_disabled_for_live"):
+            msg = f"{display_name} applied (live radio stream keeps speed & pitch at 1.00x)"
+        elif res.get("switched_live"):
+            pos = int(res.get("position") or 0)
+            msg = f"{display_name} applied seamlessly" + (f" at {pos // 60:02d}:{pos % 60:02d}" if pos > 0 else "")
+        elif nothing_playing:
+            msg = f"{display_name} armed — no track playing right now; it starts on your next play"
+        else:
+            msg = f"{display_name} applied to server"
+
+        return aiohttp.web.json_response({
+            "success": True,
+            "filter": res,
+            "active_filter": state.get("active_filter"),
+            "active_params": state.get("active_filter_params"),
+            "nothing_playing": nothing_playing,
+            "is_live_radio": is_live_radio,
+            "message": msg,
+            "state": state,
+        })
+
+    @classmethod
+    async def handle_save_user_filter_preset(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
+        """Saves or overwrites a named Custom Studio preset for the authenticated Discord user."""
+        user = await cls.get_session_user(request)
+        if not user:
+            return aiohttp.web.json_response({"error": "Authentication required to save presets."}, status=401)
+        user_id = int(user["discord_user_id"])
+        if user_id == 999888777:
+            return aiohttp.web.json_response({"error": "Demo mode cannot save custom presets."}, status=403)
+
+        try:
+            body = await request.json()
+        except Exception:
+            return aiohttp.web.json_response({"error": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return aiohttp.web.json_response({"error": "Expected JSON object payload"}, status=400)
+
+        name = str(body.get("name") or "")
+        params = body.get("params") if isinstance(body.get("params"), dict) else {}
+
+        from services.filter_service import FilterService
+        ok, info, norm = await FilterService.save_user_preset(user_id, name, params)
+        if not ok:
+            return aiohttp.web.json_response({"error": info}, status=400)
+
+        saved_list = await FilterService.list_user_presets(user_id)
+        return aiohttp.web.json_response({
+            "success": True,
+            "preset_name": info,
+            "params": norm,
+            "saved_presets": saved_list,
+            "message": f"Saved custom preset '{info}'.",
+        })
+
+    @classmethod
+    async def handle_delete_user_filter_preset(cls, request: aiohttp.web.Request) -> aiohttp.web.Response:
+        """Deletes a saved Custom Studio preset owned by the authenticated Discord user."""
+        user = await cls.get_session_user(request)
+        if not user:
+            return aiohttp.web.json_response({"error": "Authentication required to delete presets."}, status=401)
+        user_id = int(user["discord_user_id"])
+        if user_id == 999888777:
+            return aiohttp.web.json_response({"error": "Demo mode cannot delete presets."}, status=403)
+
+        raw_name = request.match_info.get("name") or ""
+        preset_name = urllib.parse.unquote(raw_name).strip()
+        if not preset_name:
+            return aiohttp.web.json_response({"error": "Preset name is required."}, status=400)
+
+        from services.filter_service import FilterService
+        deleted_ok, del_info = await FilterService.delete_user_preset(user_id, preset_name)
+        if not deleted_ok:
+            return aiohttp.web.json_response({"error": f"Saved preset '{preset_name}' was not found."}, status=404)
+
+        saved_list = await FilterService.list_user_presets(user_id)
+        return aiohttp.web.json_response({
+            "success": True,
+            "deleted": del_info,
+            "saved_presets": saved_list,
+            "message": f"Deleted preset '{del_info}'.",
+        })

@@ -410,6 +410,17 @@ class DashboardWebSocketManager:
         elif bot and hasattr(bot, 'latency') and isinstance(bot.latency, (int, float)) and bot.latency > 0:
             latency_ms = round(float(bot.latency) * 1000, 1)
 
+        active_filter_id = (getattr(queue, "active_filter_id", "off") or "off").strip().lower()
+        raw_fparams = getattr(queue, "active_filter_params", None) or {}
+        is_live_radio = bool(current and (getattr(current, "is_radio", False) or getattr(current, "is_live", False)))
+        from services.filter_config import build_filter_graph, normalize_custom_params
+        norm_fparams = normalize_custom_params(raw_fparams if active_filter_id == "custom" else {})
+        _, eff_filter_speed, fmeta = build_filter_graph(
+            active_filter_id,
+            norm_fparams if active_filter_id == "custom" else None,
+            is_live_radio=is_live_radio,
+        )
+
         return {
             "guild_id": str(guild_id),
             "server_name": server_name,
@@ -426,8 +437,13 @@ class DashboardWebSocketManager:
             "audio_started": bool(getattr(queue.active_audio_source, "audio_started", True)),
             "duration": current.duration if current else 0,
             "volume": queue.volume,
-            "active_filter": getattr(queue, "active_filter_id", "off"),
-            "active_speed": queue.get_effective_speed() if hasattr(queue, "get_effective_speed") else 1.0,
+            "active_filter": active_filter_id,
+            "active_filter_name": fmeta.get("name", active_filter_id),
+            "active_filter_params": norm_fparams,
+            "active_filter_headphones": bool(fmeta.get("headphones_recommended", False)),
+            "active_filter_speed_locked": bool(fmeta.get("speed_disabled_for_live", False)),
+            "is_live_radio": is_live_radio,
+            "active_speed": eff_filter_speed if hasattr(queue, "get_effective_speed") else 1.0,
             "repeat_mode": queue.repeat_mode,
             "autoplay": queue.autoplay,
             "is_247": queue.is_247,

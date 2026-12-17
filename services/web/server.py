@@ -93,6 +93,10 @@ class UnifiedWebServer:
         _route("GET", "/api/servers", DashboardAPI.handle_get_servers)
         _route("GET", "/api/servers/{guild_id}", DashboardAPI.handle_get_server_detail)
         _route("POST", "/api/servers/{guild_id}/control", DashboardAPI.handle_server_control)
+        _route("GET", "/api/servers/{guild_id}/filters", DashboardAPI.handle_get_guild_filters)
+        _route("POST", "/api/servers/{guild_id}/filters", DashboardAPI.handle_apply_guild_filter)
+        _route("POST", "/api/filters/presets", DashboardAPI.handle_save_user_filter_preset)
+        _route("DELETE", "/api/filters/presets/{name}", DashboardAPI.handle_delete_user_filter_preset)
         _route("GET", "/api/servers/{guild_id}/settings", DashboardAPI.handle_get_server_settings)
         _route("POST", "/api/servers/{guild_id}/settings", DashboardAPI.handle_update_server_settings)
 
@@ -177,7 +181,7 @@ class UnifiedWebServer:
         self.app.router.add_get("/dashboard/radio", self.handle_dashboard_redirect)
         self.app.router.add_get("/dashboard/radio/", self.handle_index)
 
-        spa_routes = ["/", "/overview", "/radio", "/audia", "/library", "/history", "/analytics", "/servers", "/admin"]
+        spa_routes = ["/", "/overview", "/radio", "/audia", "/filters", "/library", "/history", "/analytics", "/servers", "/admin"]
         for r in spa_routes:
             self.app.router.add_get(r, self.handle_index)
             if r != "/":

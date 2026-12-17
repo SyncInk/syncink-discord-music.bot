@@ -576,3 +576,70 @@ def build_filter_graph(
         "headphones_recommended": preset.headphones_recommended,
         "speed_disabled_for_live": speed_disabled,
     }
+
+
+DASHBOARD_FILTER_GROUPS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
+    ("spatial_live", "Spatial & Live", ("spatial_8d", "concert_hall", "live_arena", "cinematic")),
+    ("enhance", "Enhance", ("studio_master", "deep_bass", "crystal_vocals", "mobile_clarity")),
+    ("mood", "Mood", ("lofi_lounge", "nightfall", "slowed_reverie", "vintage_vinyl", "underwater")),
+    ("tools", "Tools", ("vocal_reduction", "custom", "off")),
+)
+
+
+def get_filter_svg_url(filter_id: str) -> str:
+    """Returns the static dashboard SVG path for a filter preset or tool."""
+    fid = (filter_id or "off").strip().lower()
+    fname = FILTER_EMOJI_NAMES.get(fid, "filter_ctrl")
+    return f"static/filter-icons/{fname}.svg"
+
+
+def get_dashboard_filter_catalog() -> Dict[str, Any]:
+    """
+    Returns grouped filter metadata and custom slider specifications for the web dashboard,
+    reusing the single canonical preset & limit definitions.
+    """
+    groups: List[Dict[str, Any]] = []
+    for gid, gtitle, member_ids in DASHBOARD_FILTER_GROUPS:
+        items: List[Dict[str, Any]] = []
+        for fid in member_ids:
+            if fid == "custom":
+                items.append({
+                    "id": "custom",
+                    "name": "Custom",
+                    "description": "Dial in 8-band EQ, speed, pitch, 8D rotation, reverb, and width.",
+                    "svg_url": get_filter_svg_url("custom"),
+                    "headphones_recommended": False,
+                    "uses_speed": False,
+                    "is_custom": True,
+                    "is_off": False,
+                })
+                continue
+            preset = FILTER_PRESETS[fid]
+            items.append({
+                "id": preset.id,
+                "name": "Off" if preset.id == "off" else preset.name,
+                "full_name": preset.name,
+                "description": preset.description,
+                "svg_url": get_filter_svg_url(preset.id),
+                "headphones_recommended": bool(preset.headphones_recommended),
+                "uses_speed": bool(preset.uses_speed),
+                "is_custom": False,
+                "is_off": bool(preset.id == "off"),
+            })
+        groups.append({"id": gid, "title": gtitle, "filters": items})
+
+    custom_params: List[Dict[str, Any]] = []
+    for key, (lo, hi, default) in CUSTOM_FILTER_LIMITS.items():
+        step, label, unit, short_desc = CUSTOM_FILTER_STEPS[key]
+        custom_params.append({
+            "key": key,
+            "label": label,
+            "unit": unit,
+            "description": short_desc,
+            "min": lo,
+            "max": hi,
+            "default": default,
+            "step": step,
+        })
+
+    return {"groups": groups, "custom_params": custom_params}

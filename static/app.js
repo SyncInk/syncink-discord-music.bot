@@ -253,6 +253,13 @@ const state = {
     position: 0,
     duration: 0,
     volume: 100,
+    active_filter: 'off',
+    active_filter_name: 'Off (Clean Default)',
+    active_filter_params: { bass: 0, mid: 0, treble: 0, speed: 1, pitch: 1, rotation: 0, reverb: 0, width: 0 },
+    active_filter_headphones: false,
+    active_filter_speed_locked: false,
+    is_live_radio: false,
+    active_speed: 1.0,
     repeat_mode: 'off',
     autoplay: false,
     is_247: false,
@@ -263,6 +270,27 @@ const state = {
     autoplay_meta: null,
     prefetched_track: null,
     server_time: Date.now() / 1000
+  },
+  filters: {
+    loaded: false,
+    loading: false,
+    applyingId: null,
+    activeFilter: 'off',
+    activeFilterName: 'Off (Clean Default)',
+    activeParams: { bass: 0, mid: 0, treble: 0, speed: 1, pitch: 1, rotation: 0, reverb: 0, width: 0 },
+    activeSpeed: 1.0,
+    headphonesRecommended: false,
+    speedDisabledForLive: false,
+    nothingPlaying: true,
+    isLiveRadio: false,
+    canControl: false,
+    permissionReason: null,
+    groups: [],
+    customSpecs: [],
+    savedPresets: [],
+    draggingKeys: new Set(),
+    keyRepeating: new Set(),
+    lastError: null
   },
   radioCountries: [],
   activeRadioCountry: 'India',
@@ -375,8 +403,11 @@ function swapLucideIcon(el, nextIconName) {
 
 // ------------------- ROUTING & VIEW NAVIGATION -------------------
 function initRouting() {
-  const hash = window.location.hash.replace('#', '') || 'overview';
-  navigateTo(hash);
+  const pathSlug = window.location.pathname.replace(/^\/dashboard\/radio\/?/, '/').replace(/^\/+|\/+$/g, '');
+  const knownRoutes = ['overview', 'radio', 'audia', 'filters', 'library', 'history', 'analytics', 'servers', 'admin'];
+  const initialHash = window.location.hash.replace('#', '');
+  const initialView = initialHash || (knownRoutes.includes(pathSlug) ? pathSlug : 'overview');
+  navigateTo(initialView);
   window.addEventListener('hashchange', () => {
     const newHash = window.location.hash.replace('#', '') || 'overview';
     navigateTo(newHash);
@@ -428,6 +459,7 @@ function navigateTo(viewId) {
   if (viewId === 'overview') loadOverviewData();
   else if (viewId === 'radio') loadRadioView();
   else if (viewId === 'audia') loadAudiaView();
+  else if (viewId === 'filters') loadFiltersView();
   else if (viewId === 'library') loadLibraryView();
   else if (viewId === 'history') loadListeningHistory();
   else if (viewId === 'analytics') loadAnalytics();
@@ -917,6 +949,7 @@ function updatePlaybackState(data) {
   syncMobileFullPlayer();
   checkUpcomingTrackNotice();
   onPlaybackTrackUpdatedForLyrics();
+  syncFiltersStateFromPlayback(data);
   const activeCover = data.current_track
     ? data.current_track.thumbnail
     : (data.active_radio_info && data.active_radio_info.favicon);
@@ -2313,6 +2346,7 @@ function selectServer(guildId, fetchNow = true) {
     if (state.currentView === 'history') loadListeningHistory();
     else if (state.currentView === 'analytics') loadAnalytics();
     else if (state.currentView === 'overview') loadOverviewData();
+    else if (state.currentView === 'filters') loadFiltersView();
   }
 }
 
@@ -4578,5 +4612,693 @@ async function refreshSidebarStatus() {
         el.className = `ml-auto font-mono text-[11px] font-semibold text-rose-400 tabular-nums${badgeCls}`;
       }
     });
+  }
+}
+
+// ------------------- AUDIO FILTERS & CUSTOM STUDIO -------------------
+const FILTER_DEFAULT_PARAMS = {
+  bass: 0.0,
+  mid: 0.0,
+  treble: 0.0,
+  speed: 1.0,
+  pitch: 1.0,
+  rotation: 0.0,
+  reverb: 0.0,
+  width: 0.0
+};
+
+const FILTER_SVG_MAP = {
+  off: 'static/filter-icons/filter_off.svg',
+  mobile_clarity: 'static/filter-icons/filter_mobile.svg',
+  spatial_8d: 'static/filter-icons/filter_spatial8d.svg',
+  concert_hall: 'static/filter-icons/filter_concert_hall.svg',
+  live_arena: 'static/filter-icons/filter_live_arena.svg',
+  studio_master: 'static/filter-icons/filter_studio_master.svg',
+  deep_bass: 'static/filter-icons/filter_deep_bass.svg',
+  crystal_vocals: 'static/filter-icons/filter_crystal_vocals.svg',
+  vocal_reduction: 'static/filter-icons/filter_vocal_reduction.svg',
+  lofi_lounge: 'static/filter-icons/filter_lofi_lounge.svg',
+  nightfall: 'static/filter-icons/filter_nightfall.svg',
+  slowed_reverie: 'static/filter-icons/filter_slowed_reverie.svg',
+  vintage_vinyl: 'static/filter-icons/filter_vintage_vinyl.svg',
+  cinematic: 'static/filter-icons/filter_cinematic.svg',
+  underwater: 'static/filter-icons/filter_underwater.svg',
+  custom: 'static/filter-icons/filter_custom.svg'
+};
+
+function formatFilterParamValue(key, rawVal) {
+  const v = Number.isFinite(Number(rawVal)) ? Number(rawVal) : 0;
+  const rounded = Math.round(v * 100) / 100;
+  if (key === 'bass' || key === 'mid' || key === 'treble') {
+    const sign = rounded > 0 ? '+' : '';
+    return `${sign}${rounded} dB`;
+  }
+  if (key === 'speed' || key === 'pitch') {
+    return `${rounded.toFixed(2)}x`;
+  }
+  if (key === 'width' && rounded > 0) {
+    return `+${rounded}`;
+  }
+  return `${rounded}`;
+}
+
+function getFilterSvgPath(filterId) {
+  const key = (filterId || 'off').toLowerCase();
+  const rel = FILTER_SVG_MAP[key] || 'static/filter-icons/filter_off.svg';
+  return BASE_PATH ? `${BASE_PATH}/${rel}` : rel;
+}
+
+function showFilterErrorBanner(message) {
+  const banner = document.getElementById('filters-error-banner');
+  const txt = document.getElementById('filters-error-text');
+  if (!banner || !txt) return;
+  const clean = formatDashboardError(message, 'Could not update audio filter.');
+  state.filters.lastError = clean;
+  txt.textContent = clean;
+  banner.classList.remove('hidden');
+}
+
+function hideFilterErrorBanner() {
+  const banner = document.getElementById('filters-error-banner');
+  if (banner) banner.classList.add('hidden');
+  state.filters.lastError = null;
+}
+
+function syncFiltersStateFromPlayback(data) {
+  if (!data || typeof data !== 'object') return;
+  if (data.active_filter !== undefined) {
+    state.filters.activeFilter = String(data.active_filter || 'off').toLowerCase();
+  }
+  if (data.active_filter_name !== undefined) {
+    state.filters.activeFilterName = String(data.active_filter_name || 'Off (Clean Default)');
+  }
+  if (data.active_speed !== undefined) {
+    state.filters.activeSpeed = Number(data.active_speed || 1.0);
+  }
+  if (data.active_filter_headphones !== undefined) {
+    state.filters.headphonesRecommended = !!data.active_filter_headphones;
+  }
+  if (data.active_filter_speed_locked !== undefined) {
+    state.filters.speedDisabledForLive = !!data.active_filter_speed_locked;
+  }
+  if (data.is_live_radio !== undefined) {
+    state.filters.isLiveRadio = !!data.is_live_radio;
+  }
+  if (data.current_track !== undefined) {
+    state.filters.nothingPlaying = !data.current_track;
+  }
+  if (data.active_filter_params && typeof data.active_filter_params === 'object' && state.filters.draggingKeys.size === 0) {
+    state.filters.activeParams = Object.assign({}, FILTER_DEFAULT_PARAMS, data.active_filter_params);
+    refreshFilterSlidersFromState();
+  }
+
+  // Update sidebar & mobile nav active filter badge
+  ['nav-filter-active-badge', 'mobile-nav-filter-badge'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (state.filters.activeFilter && state.filters.activeFilter !== 'off') {
+      el.textContent = state.filters.activeFilter === 'custom' ? 'EQ' : 'ON';
+      el.classList.remove('hidden');
+    } else {
+      el.classList.add('hidden');
+    }
+  });
+
+  if (state.currentView === 'filters' && state.filters.loaded) {
+    renderFiltersHeaderAndNotices();
+    syncFilterCardsVisualState();
+    syncCustomStudioLockState();
+  }
+}
+
+async function loadFiltersView() {
+  hideFilterErrorBanner();
+  const groupsEl = document.getElementById('filters-groups-container');
+  const slidersEl = document.getElementById('filters-custom-sliders-grid');
+
+  if (!state.currentUser) {
+    state.filters.loaded = false;
+    state.filters.canControl = false;
+    state.filters.permissionReason = 'Sign in with Discord to view and control server audio filters.';
+    renderFiltersHeaderAndNotices();
+    if (groupsEl) {
+      groupsEl.innerHTML = `
+        <div class="glass-panel p-8 rounded-3xl text-center border border-brand-primary/30 space-y-3">
+          <h3 class="text-lg font-bold text-white">Discord Login Required</h3>
+          <p class="text-xs sm:text-sm text-[#9E9EAD] max-w-md mx-auto">Sign in with your Discord account to access live audio presets, Custom Studio sliders, and saved mixes for your server.</p>
+          <a href="${BASE_PATH}/api/auth/discord/login" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold bg-[#8232FC] hover:bg-[#9F5CFC] text-white transition-colors">
+            Login with Discord
+          </a>
+        </div>`;
+    }
+    if (slidersEl) slidersEl.innerHTML = '';
+    return;
+  }
+
+  if (String(state.currentUser.id) === '999888777' || !state.activeGuildId) {
+    state.filters.loaded = false;
+    state.filters.canControl = false;
+    state.filters.permissionReason = String(state.currentUser.id) === '999888777'
+      ? 'Demo mode cannot inspect or change live Discord server filters. Log in with Discord first.'
+      : 'Select a Discord server in the top bar to manage its audio filters.';
+    renderFiltersHeaderAndNotices();
+    if (groupsEl) groupsEl.innerHTML = '';
+    if (slidersEl) slidersEl.innerHTML = '';
+    return;
+  }
+
+  state.filters.loading = true;
+  renderFiltersHeaderAndNotices();
+
+  try {
+    const res = await fetch(`/api/servers/${state.activeGuildId}/filters`, { cache: 'no-store' });
+    const result = await readApiPayload(res, 'Could not load audio filters for this server.');
+    if (!result.ok) {
+      const errMsg = result.error || 'Could not load audio filters.';
+      showFilterErrorBanner(errMsg);
+      if (groupsEl) groupsEl.innerHTML = '';
+      if (slidersEl) slidersEl.innerHTML = '';
+      state.filters.loaded = false;
+      return;
+    }
+
+    const d = result.data || {};
+    state.filters.loaded = true;
+    state.filters.activeFilter = (d.active_filter || 'off').toLowerCase();
+    state.filters.activeFilterName = d.active_filter_name || 'Off (Clean Default)';
+    state.filters.activeParams = Object.assign({}, FILTER_DEFAULT_PARAMS, d.active_params || {});
+    state.filters.activeSpeed = Number(d.active_speed || 1.0);
+    state.filters.headphonesRecommended = !!d.headphones_recommended;
+    state.filters.speedDisabledForLive = !!d.speed_disabled_for_live;
+    state.filters.nothingPlaying = !!d.nothing_playing;
+    state.filters.isLiveRadio = !!d.is_live_radio;
+    state.filters.canControl = !!d.can_control;
+    state.filters.permissionReason = d.permission_reason || null;
+    state.filters.groups = Array.isArray(d.groups) ? d.groups : [];
+    state.filters.customSpecs = Array.isArray(d.custom_params) ? d.custom_params : [];
+    state.filters.savedPresets = Array.isArray(d.saved_presets) ? d.saved_presets : [];
+
+    renderFiltersHeaderAndNotices();
+    renderFilterGroupsGrid();
+    renderCustomFilterStudio();
+    renderSavedCustomPresetsSelect();
+  } catch (err) {
+    showFilterErrorBanner(formatDashboardError(err, 'Failed to fetch audio filters.'));
+  } finally {
+    state.filters.loading = false;
+  }
+}
+
+function renderFiltersHeaderAndNotices() {
+  const f = state.filters;
+  const activeId = f.activeFilter || 'off';
+  const svgEl = document.getElementById('filters-active-svg');
+  const headingEl = document.getElementById('filters-page-heading');
+  const subtitleEl = document.getElementById('filters-active-subtitle');
+  const speedEl = document.getElementById('filters-speed-pill');
+  const hpEl = document.getElementById('filters-headphones-pill');
+  const noticeEl = document.getElementById('filters-notice-banner');
+  const offBtn = document.getElementById('btn-filters-turn-off');
+
+  if (svgEl) svgEl.src = getFilterSvgPath(activeId);
+  if (headingEl) {
+    headingEl.textContent = activeId === 'off'
+      ? 'Audio Filters — Off (Clean Default)'
+      : `Audio Filter — ${f.activeFilterName || activeId}`;
+  }
+  if (subtitleEl) {
+    let matchedDesc = 'Natural 48 kHz clean default audio. Select a preset or customize your mix live.';
+    if (activeId === 'custom') {
+      matchedDesc = 'Personalized 8-band EQ & spatial studio mix active.';
+    } else {
+      for (const grp of f.groups || []) {
+        const hit = (grp.filters || []).find(item => item.id === activeId);
+        if (hit && hit.description) {
+          matchedDesc = hit.description;
+          break;
+        }
+      }
+    }
+    subtitleEl.textContent = matchedDesc;
+  }
+  if (speedEl) {
+    speedEl.textContent = `${Number(f.activeSpeed || 1.0).toFixed(2)}x`;
+  }
+  if (hpEl) {
+    hpEl.classList.toggle('hidden', !f.headphonesRecommended);
+  }
+  if (offBtn) {
+    offBtn.disabled = !f.canControl || f.applyingId !== null || activeId === 'off';
+  }
+
+  if (noticeEl) {
+    let tone = '';
+    let msg = '';
+    if (!f.canControl && f.permissionReason) {
+      tone = 'border-amber-400/35 bg-amber-500/10 text-amber-100';
+      msg = f.permissionReason;
+    } else if (f.isLiveRadio) {
+      tone = 'border-purple-400/35 bg-purple-500/10 text-purple-100';
+      msg = 'Live Radio Stream active: EQ and spatial effects apply cleanly, while Speed and Pitch stay locked at 1.00x.';
+    } else if (f.nothingPlaying) {
+      tone = 'border-brand-primary/35 bg-brand-primary/10 text-[#E4E3F0]';
+      msg = 'Nothing is playing right now — choose a filter to arm it and playback will start with it automatically.';
+    }
+    if (msg) {
+      noticeEl.className = `mt-4 px-4 py-3 rounded-2xl border text-xs sm:text-[13px] flex items-center gap-2.5 ${tone}`;
+      noticeEl.textContent = msg;
+      noticeEl.classList.remove('hidden');
+    } else {
+      noticeEl.classList.add('hidden');
+    }
+  }
+}
+
+function renderFilterGroupsGrid() {
+  const container = document.getElementById('filters-groups-container');
+  if (!container) return;
+  const f = state.filters;
+  container.innerHTML = '';
+
+  for (const grp of f.groups || []) {
+    const section = document.createElement('section');
+    section.className = 'space-y-3';
+    section.setAttribute('aria-label', grp.title);
+
+    const headerRow = document.createElement('div');
+    headerRow.className = 'flex items-center justify-between px-1';
+    headerRow.innerHTML = `
+      <h3 class="text-sm sm:text-base font-bold text-white tracking-tight">${escapeHtml(grp.title)}</h3>
+      <span class="text-[11px] font-mono text-[#8C8B9C]">${(grp.filters || []).length} options</span>`;
+    section.appendChild(headerRow);
+
+    const grid = document.createElement('div');
+    grid.className = 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3';
+
+    for (const item of grp.filters || []) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.filterId = item.id;
+      const isActive = f.activeFilter === item.id;
+      const isLoading = f.applyingId === item.id;
+      btn.className = `filter-card${isActive ? ' filter-card-active' : ''}${isLoading ? ' filter-card-loading' : ''}`;
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      if (isLoading) btn.setAttribute('aria-busy', 'true');
+      btn.disabled = !f.canControl || (f.applyingId !== null && item.id !== 'custom');
+
+      const svgSrc = BASE_PATH ? `${BASE_PATH}/${item.svg_url}` : item.svg_url;
+      const hpTag = item.headphones_recommended
+        ? '<span class="px-1.5 py-0.5 rounded-md bg-white/5 text-[#B882FA] text-[10px] font-medium border border-[#8232FC]/25">Best with headphones</span>'
+        : '';
+
+      btn.innerHTML = `
+        <div class="w-full flex items-center justify-between gap-2">
+          <div class="w-10 h-10 rounded-xl bg-[#14131a] border border-[#8232FC]/30 flex items-center justify-center p-1.5 shrink-0">
+            <img src="${escapeHtml(svgSrc)}" alt="" class="w-full h-full object-contain" aria-hidden="true">
+          </div>
+          <div class="filter-card-badge-slot flex items-center gap-1.5">
+            ${isLoading ? '<span class="filter-spinner" aria-hidden="true"></span><span class="text-[11px] font-semibold text-[#B882FA]">Applying</span>' : (isActive ? '<span class="px-2 py-0.5 rounded-full bg-[#8232FC] text-white text-[10px] font-bold tracking-wide">ACTIVE</span>' : '')}
+          </div>
+        </div>
+        <div class="w-full min-w-0 space-y-1">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-sm font-bold text-white truncate">${escapeHtml(item.name)}</span>
+            ${hpTag}
+          </div>
+          <p class="text-xs text-[#9E9EAD] leading-snug line-clamp-2">${escapeHtml(item.description)}</p>
+        </div>`;
+
+      btn.addEventListener('click', () => {
+        if (item.id === 'custom') {
+          focusCustomFilterStudio();
+        } else {
+          applyGuildFilter(item.id);
+        }
+      });
+
+      grid.appendChild(btn);
+    }
+
+    section.appendChild(grid);
+    container.appendChild(section);
+  }
+}
+
+function syncFilterCardsVisualState() {
+  const f = state.filters;
+  document.querySelectorAll('#filters-groups-container .filter-card[data-filter-id]').forEach(btn => {
+    const id = btn.getAttribute('data-filter-id');
+    const isActive = f.activeFilter === id;
+    const isLoading = f.applyingId === id;
+    btn.classList.toggle('filter-card-active', isActive);
+    btn.classList.toggle('filter-card-loading', isLoading);
+    btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    if (isLoading) btn.setAttribute('aria-busy', 'true');
+    else btn.removeAttribute('aria-busy');
+    btn.disabled = !f.canControl || (f.applyingId !== null && id !== 'custom');
+
+    const slot = btn.querySelector('.filter-card-badge-slot');
+    if (slot) {
+      if (isLoading) {
+        slot.innerHTML = '<span class="filter-spinner" aria-hidden="true"></span><span class="text-[11px] font-semibold text-[#B882FA]">Applying</span>';
+      } else if (isActive) {
+        slot.innerHTML = '<span class="px-2 py-0.5 rounded-full bg-[#8232FC] text-white text-[10px] font-bold tracking-wide">ACTIVE</span>';
+      } else {
+        slot.innerHTML = '';
+      }
+    }
+  });
+}
+
+function renderCustomFilterStudio() {
+  const grid = document.getElementById('filters-custom-sliders-grid');
+  if (!grid) return;
+  const f = state.filters;
+  grid.innerHTML = '';
+
+  for (const spec of f.customSpecs || []) {
+    const key = spec.key;
+    const curVal = Number(f.activeParams[key] !== undefined ? f.activeParams[key] : spec.default);
+    const wrap = document.createElement('div');
+    wrap.className = 'p-4 rounded-2xl bg-[#14131a]/85 border border-white/10 space-y-2.5';
+    wrap.dataset.sliderRow = key;
+
+    wrap.innerHTML = `
+      <div class="flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <label for="filter-slider-${escapeHtml(key)}" class="block text-sm font-bold text-white">${escapeHtml(spec.label)}</label>
+          <span class="block text-[11px] text-[#8C8B9C] truncate">${escapeHtml(spec.description)}</span>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <span id="filter-live-tag-${escapeHtml(key)}" class="hidden px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 text-[10px] font-semibold">Locked</span>
+          <span id="filter-val-${escapeHtml(key)}" class="px-2.5 py-1 rounded-lg bg-[#8232FC]/20 border border-[#8232FC]/35 text-[#B882FA] font-mono text-xs font-bold tabular-nums">${escapeHtml(formatFilterParamValue(key, curVal))}</span>
+        </div>
+      </div>
+      <input
+        id="filter-slider-${escapeHtml(key)}"
+        type="range"
+        class="filter-range"
+        min="${spec.min}"
+        max="${spec.max}"
+        step="${spec.step}"
+        value="${curVal}"
+        aria-label="${escapeHtml(spec.label)}"
+      >
+      <div class="flex justify-between text-[10px] font-mono text-[#6B6A78] tabular-nums">
+        <span>${escapeHtml(formatFilterParamValue(key, spec.min))}</span>
+        <span>${escapeHtml(formatFilterParamValue(key, spec.default))}</span>
+        <span>${escapeHtml(formatFilterParamValue(key, spec.max))}</span>
+      </div>`;
+
+    const slider = wrap.querySelector('input[type="range"]');
+    slider.addEventListener('pointerdown', () => { f.draggingKeys.add(key); });
+    slider.addEventListener('touchstart', () => { f.draggingKeys.add(key); }, { passive: true });
+    const endDrag = () => { f.draggingKeys.delete(key); };
+    slider.addEventListener('pointerup', endDrag);
+    slider.addEventListener('pointercancel', endDrag);
+    slider.addEventListener('touchend', endDrag);
+
+    // Move updates ONLY numeric label preview (never calls API while dragging)
+    slider.addEventListener('input', () => {
+      const nextVal = parseFloat(slider.value);
+      f.activeParams[key] = nextVal;
+      const valEl = document.getElementById(`filter-val-${key}`);
+      if (valEl) valEl.textContent = formatFilterParamValue(key, nextVal);
+    });
+
+    // Keyboard repeat hold waits until keyup before applying live
+    slider.addEventListener('keydown', (ev) => {
+      if (ev.repeat && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(ev.key)) {
+        f.keyRepeating.add(key);
+      }
+    });
+    slider.addEventListener('keyup', (ev) => {
+      if (f.keyRepeating.has(key)) {
+        f.keyRepeating.delete(key);
+        commitCustomFilterSliders();
+      }
+    });
+
+    // Standard release event: fires once on mouse/touch release or discrete key/focus commit
+    slider.addEventListener('change', () => {
+      f.draggingKeys.delete(key);
+      if (f.keyRepeating.has(key)) return;
+      commitCustomFilterSliders();
+    });
+
+    grid.appendChild(wrap);
+  }
+
+  const saveInput = document.getElementById('filter-preset-save-name');
+  if (saveInput && !saveInput._filterBound) {
+    saveInput._filterBound = true;
+    saveInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        saveCustomFilterPreset();
+      }
+    });
+  }
+
+  syncCustomStudioLockState();
+}
+
+function refreshFilterSlidersFromState() {
+  const f = state.filters;
+  for (const key of Object.keys(FILTER_DEFAULT_PARAMS)) {
+    const val = Number(f.activeParams[key] !== undefined ? f.activeParams[key] : FILTER_DEFAULT_PARAMS[key]);
+    const slider = document.getElementById(`filter-slider-${key}`);
+    const valEl = document.getElementById(`filter-val-${key}`);
+    if (slider && !f.draggingKeys.has(key)) slider.value = String(val);
+    if (valEl && !f.draggingKeys.has(key)) valEl.textContent = formatFilterParamValue(key, val);
+  }
+}
+
+function syncCustomStudioLockState() {
+  const f = state.filters;
+  const liveLock = !!f.isLiveRadio;
+  const liveChip = document.getElementById('filters-live-lock-chip');
+  if (liveChip) liveChip.classList.toggle('hidden', !liveLock);
+
+  for (const key of Object.keys(FILTER_DEFAULT_PARAMS)) {
+    const slider = document.getElementById(`filter-slider-${key}`);
+    const tag = document.getElementById(`filter-live-tag-${key}`);
+    const isSpeedParam = (key === 'speed' || key === 'pitch');
+    const lockedHere = liveLock && isSpeedParam;
+    if (slider) {
+      slider.disabled = !f.canControl || lockedHere;
+    }
+    if (tag) {
+      tag.classList.toggle('hidden', !lockedHere);
+    }
+  }
+
+  const resetBtn = document.getElementById('btn-custom-reset');
+  const saveBtn = document.getElementById('btn-custom-save');
+  const loadBtn = document.getElementById('btn-custom-load');
+  const delBtn = document.getElementById('btn-custom-delete');
+  const hasSaved = (f.savedPresets || []).length > 0;
+  if (resetBtn) resetBtn.disabled = !f.canControl || f.applyingId !== null;
+  if (saveBtn) saveBtn.disabled = !state.currentUser || !f.canControl;
+  if (loadBtn) loadBtn.disabled = !f.canControl || !hasSaved || f.applyingId !== null;
+  if (delBtn) delBtn.disabled = !state.currentUser || !hasSaved;
+}
+
+function renderSavedCustomPresetsSelect() {
+  const sel = document.getElementById('filter-saved-presets-select');
+  if (!sel) return;
+  const presets = state.filters.savedPresets || [];
+  const prev = sel.value;
+  sel.innerHTML = '';
+  if (!presets.length) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'No saved presets yet';
+    sel.appendChild(opt);
+  } else {
+    for (const p of presets) {
+      const opt = document.createElement('option');
+      opt.value = p.preset_name;
+      opt.textContent = p.preset_name;
+      if (p.preset_name === prev) opt.selected = true;
+      sel.appendChild(opt);
+    }
+  }
+  syncCustomStudioLockState();
+}
+
+function focusCustomFilterStudio() {
+  const panel = document.getElementById('filters-custom-panel');
+  if (panel) {
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const firstSlider = document.getElementById('filter-slider-bass');
+    if (firstSlider && !firstSlider.disabled) {
+      setTimeout(() => firstSlider.focus({ preventScroll: true }), 180);
+    }
+  }
+}
+
+async function applyGuildFilter(filterId, extraPayload = {}) {
+  if (!state.currentUser) {
+    showFilterErrorBanner('Please sign in with Discord to change audio filters.');
+    return false;
+  }
+  if (!state.activeGuildId) {
+    showFilterErrorBanner('Select a Discord server first.');
+    return false;
+  }
+  if (!state.filters.canControl) {
+    showFilterErrorBanner(state.filters.permissionReason || 'You do not have DJ permission to change filters on this server.');
+    return false;
+  }
+
+  hideFilterErrorBanner();
+  state.filters.applyingId = filterId;
+  syncFilterCardsVisualState();
+  renderFiltersHeaderAndNotices();
+
+  try {
+    const body = Object.assign({ filter: filterId }, extraPayload);
+    const res = await fetch(`/api/servers/${state.activeGuildId}/filters`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const result = await readApiPayload(res, 'Could not apply audio filter.');
+    if (!result.ok) {
+      const errMsg = result.error || 'Could not apply audio filter.';
+      showFilterErrorBanner(errMsg);
+      showToast(errMsg, 'error', { replaceKey: 'filters-status' });
+      return false;
+    }
+
+    const data = result.data || {};
+    if (data.state) {
+      updatePlaybackState(data.state);
+    }
+    if (data.message) {
+      showToast(data.message, 'success', { replaceKey: 'filters-status' });
+    }
+    return true;
+  } catch (err) {
+    const errMsg = formatDashboardError(err, 'Network error while applying audio filter.');
+    showFilterErrorBanner(errMsg);
+    showToast(errMsg, 'error', { replaceKey: 'filters-status' });
+    return false;
+  } finally {
+    state.filters.applyingId = null;
+    syncFilterCardsVisualState();
+    renderFiltersHeaderAndNotices();
+    syncCustomStudioLockState();
+  }
+}
+
+function commitCustomFilterSliders() {
+  const params = {};
+  for (const key of Object.keys(FILTER_DEFAULT_PARAMS)) {
+    const slider = document.getElementById(`filter-slider-${key}`);
+    const val = slider ? parseFloat(slider.value) : Number(state.filters.activeParams[key] ?? FILTER_DEFAULT_PARAMS[key]);
+    params[key] = Number.isFinite(val) ? val : FILTER_DEFAULT_PARAMS[key];
+  }
+  state.filters.activeParams = Object.assign({}, params);
+  const allNeutral = Object.keys(FILTER_DEFAULT_PARAMS).every(
+    k => Math.abs(params[k] - FILTER_DEFAULT_PARAMS[k]) <= 0.001
+  );
+  if (allNeutral) {
+    return applyGuildFilter('off');
+  }
+  return applyGuildFilter('custom', { params });
+}
+
+function resetCustomFilterSliders() {
+  state.filters.activeParams = Object.assign({}, FILTER_DEFAULT_PARAMS);
+  refreshFilterSlidersFromState();
+  return applyGuildFilter('off');
+}
+
+async function saveCustomFilterPreset() {
+  if (!state.currentUser) {
+    showFilterErrorBanner('Sign in with Discord to save custom presets.');
+    return false;
+  }
+  const nameInput = document.getElementById('filter-preset-save-name');
+  const rawName = (nameInput ? nameInput.value : '').trim();
+  if (rawName.length < 2) {
+    showFilterErrorBanner('Enter a preset name of at least 2 characters before saving.');
+    if (nameInput) nameInput.focus();
+    return false;
+  }
+  hideFilterErrorBanner();
+
+  try {
+    const res = await fetch('/api/filters/presets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: rawName, params: state.filters.activeParams })
+    });
+    const result = await readApiPayload(res, 'Could not save custom preset.');
+    if (!result.ok) {
+      showFilterErrorBanner(result.error || 'Could not save custom preset.');
+      return false;
+    }
+    const d = result.data || {};
+    state.filters.savedPresets = Array.isArray(d.saved_presets) ? d.saved_presets : state.filters.savedPresets;
+    renderSavedCustomPresetsSelect();
+    const sel = document.getElementById('filter-saved-presets-select');
+    if (sel && d.preset_name) sel.value = d.preset_name;
+    if (nameInput) nameInput.value = '';
+    showToast(d.message || `Saved preset '${d.preset_name}'.`, 'success', { replaceKey: 'filters-status' });
+    return true;
+  } catch (err) {
+    showFilterErrorBanner(formatDashboardError(err, 'Failed to save custom preset.'));
+    return false;
+  }
+}
+
+async function loadSelectedCustomFilterPreset() {
+  const sel = document.getElementById('filter-saved-presets-select');
+  const pname = sel ? sel.value : '';
+  if (!pname) {
+    showFilterErrorBanner('Select a saved preset to load.');
+    return false;
+  }
+  const found = (state.filters.savedPresets || []).find(p => p.preset_name === pname);
+  if (found && found.params) {
+    state.filters.activeParams = Object.assign({}, FILTER_DEFAULT_PARAMS, found.params);
+    refreshFilterSlidersFromState();
+  }
+  return applyGuildFilter('custom', { preset_name: pname });
+}
+
+async function deleteSelectedCustomFilterPreset() {
+  if (!state.currentUser) {
+    showFilterErrorBanner('Sign in with Discord to delete saved presets.');
+    return false;
+  }
+  const sel = document.getElementById('filter-saved-presets-select');
+  const pname = sel ? sel.value : '';
+  if (!pname) {
+    showFilterErrorBanner('Select a saved preset to delete.');
+    return false;
+  }
+  hideFilterErrorBanner();
+
+  try {
+    const res = await fetch(`/api/filters/presets/${encodeURIComponent(pname)}`, {
+      method: 'DELETE'
+    });
+    const result = await readApiPayload(res, 'Could not delete custom preset.');
+    if (!result.ok) {
+      showFilterErrorBanner(result.error || 'Could not delete custom preset.');
+      return false;
+    }
+    const d = result.data || {};
+    state.filters.savedPresets = Array.isArray(d.saved_presets) ? d.saved_presets : [];
+    renderSavedCustomPresetsSelect();
+    showToast(d.message || `Deleted preset '${pname}'.`, 'success', { replaceKey: 'filters-status' });
+    return true;
+  } catch (err) {
+    showFilterErrorBanner(formatDashboardError(err, 'Failed to delete preset.'));
+    return false;
   }
 }
