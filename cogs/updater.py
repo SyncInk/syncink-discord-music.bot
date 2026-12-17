@@ -36,22 +36,11 @@ class Updater(commands.Cog):
         self.updater = UpdaterService.get_instance()
         self.is_updating = False
 
-        # Read configuration from environment (defaults to false to prevent auto-killing running bot)
-        enabled_raw = os.getenv("AUTO_UPDATE_ENABLED", "false").lower().strip()
-        self.auto_update_enabled = enabled_raw in ("true", "1", "yes", "on")
-
-        interval_raw = os.getenv("AUTO_UPDATE_INTERVAL", "60").strip()
-        try:
-            self.interval_seconds = max(15, int(interval_raw))
-        except ValueError:
-            self.interval_seconds = 60
-
-        if self.auto_update_enabled and self.updater.is_git_repo():
-            self.auto_update_task.change_interval(seconds=self.interval_seconds)
-            self.auto_update_task.start()
-            log.info(f"[AutoUpdater] Service initialized. Checking GitHub every {self.interval_seconds}s.")
-        else:
-            log.info("[AutoUpdater] Standalone mode (manual /update & /restart available).")
+        # Legacy branch auto-updater is permanently disabled so only the external
+        # signed-release updater manages code updates and restarts.
+        self.auto_update_enabled = False
+        self.interval_seconds = 300
+        log.info("[Updater] In-bot branch auto-updater is disabled; external signed-release updater handles updates.")
 
     def cog_unload(self):
         if self.auto_update_task.is_running():

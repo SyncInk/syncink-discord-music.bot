@@ -27,13 +27,13 @@ if command -v termux-wake-lock >/dev/null 2>&1; then
 fi
 
 while true; do
+    # Wait if the external signed-release updater is currently switching tags or restoring backups
+    while [ -f "data/update.lock" ]; do
+        sleep 1
+    done
+
     echo ""
-    echo "[SyncInk] Checking GitHub for updates..."
-    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        GIT_TERMINAL_PROMPT=0 git pull --autostash origin main 2>/dev/null || {
-            echo "[SyncInk] Note: GitHub pull skipped. Continuing locally..."
-        }
-    fi
+    echo "[SyncInk] Updates are managed by scripts/termux_updater.py (skipping branch pull)."
 
     echo "[SyncInk] Checking dependencies..."
     if ! "$PY_CMD" -c "import PIL, yt_dlp, nacl, discord; assert discord.version_info >= (2, 7, 0)" >/dev/null 2>&1; then
