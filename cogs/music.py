@@ -477,9 +477,9 @@ class MusicPlayerLayoutView(discord.ui.LayoutView):
     async def on_queue(self, interaction: discord.Interaction):
         if self.queue.autoplay and not getattr(self.queue, "prefetched_autoplay_track", None):
             AutoPlayService.get_instance().trigger_prefetch(self.queue, self.music_cog.service)
-        embed = self.music_cog.build_queue_embed(self.queue)
-        view = QueueLayoutView(self.music_cog, self.queue, interaction.user.id)
-        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+        await self.music_cog._send_or_refresh_queue_view(
+            interaction, self.queue, interaction.user.id, is_interaction=True, ephemeral=True
+        )
 
     async def on_ap_like(self, interaction: discord.Interaction):
         current = self.queue.current_track
@@ -3037,6 +3037,31 @@ class Music(commands.Cog):
                 lines.append(f"* 🎧 *Audia AI is actively curating the next selection based on your taste profile...*")
                 lines.append(f"  └ ✨ **Focus:** `{focus_genre}` • `{focus_lang}`\n")
 
+        # Set official cover thumbnail (prefer upcoming queued track or active track)
+        chosen_thumb = None
+        try:
+            from services.artwork_service import is_fallback_artwork, is_unofficial_video_artwork
+            candidates = []
+            if queue.tracks:
+                candidates.extend(queue.tracks[:5])
+            if current:
+                candidates.append(current)
+            pref_ap = getattr(queue, "prefetched_autoplay_track", None)
+            if pref_ap:
+                candidates.append(pref_ap)
+            for cand in candidates:
+                cth = getattr(cand, "thumbnail", None)
+                if cth and str(cth).startswith("http") and not is_fallback_artwork(cth) and not is_unofficial_video_artwork(cth):
+                    chosen_thumb = cth
+                    break
+        except Exception:
+            chosen_thumb = None
+
+        if chosen_thumb:
+            embed.set_thumbnail(url=chosen_thumb)
+        elif current or queue.tracks:
+            embed.set_thumbnail(url=MAIN_LOGO_URL)
+
         embed.description = "\n".join(lines).strip()
         return embed
 
@@ -3069,6 +3094,7 @@ class Music(commands.Cog):
             await self.play_track(queue, first_track)
             if queue.tracks:
                 self.service.schedule_pre_resolve(queue, delay=0.8)
+                asyncio.create_task(self._resolve_and_update_queued_tracks(queue, tracks))
 
             # Record extra queued tracks cleanly after audio has started (first_track is already recorded in play_track)
             t_taste = time.perf_counter()
@@ -3144,6 +3170,7 @@ class Music(commands.Cog):
             total_added = len(tracks)
             queue.tracks.extend(tracks)
             added_track = tracks[0]
+            enq_position = queue.size
             self.service.schedule_pre_resolve(queue, delay=0.2)
             if isinstance(timing, dict):
                 t0 = timing.get("t0", t_enq)
@@ -3152,9 +3179,11 @@ class Music(commands.Cog):
                     f"from_interaction={(time.perf_counter() - t0) * 1000.0:.1f}ms"
                 )
 
+            enq_msg = None
+            multi_embed = None
             if dedicated and interaction.channel_id != dedicated.id:
                 if total_added > 1:
-                    embed = discord.Embed(
+                    multi_embed = discord.Embed(
                         description=format_discord_emojis(
                             f"### {Emojis.SPOTIFY if added_track.platform == 'spotify' else Emojis.QUEUE} Enqueued **{total_added}** tracks\n"
                             f"{Emojis.S_ARROW} **First:** `{added_track.clean_title}`\n"
@@ -3163,11 +3192,11 @@ class Music(commands.Cog):
                         color=BRAND_COLOR
                     )
                     if added_track.thumbnail:
-                        embed.set_thumbnail(url=added_track.thumbnail)
-                    await dedicated.send(embed=embed)
+                        multi_embed.set_thumbnail(url=added_track.thumbnail)
+                    enq_msg = await dedicated.send(embed=multi_embed)
                 else:
-                    view = TrackEnqueuedLayoutView(added_track, position=queue.size)
-                    await dedicated.send(view=view)
+                    view = TrackEnqueuedLayoutView(added_track, position=enq_position)
+                    enq_msg = await dedicated.send(view=view)
 
                 conf_desc = (
                     f"### {Emojis.QUEUE} Added **{total_added}** track(s) to queue\n"
@@ -3184,7 +3213,7 @@ class Music(commands.Cog):
                     await interaction.response.send_message(embed=make_success_embed(conf_desc), ephemeral=True)
             else:
                 if total_added > 1:
-                    embed = discord.Embed(
+                    multi_embed = discord.Embed(
                         description=format_discord_emojis(
                             f"### {Emojis.SPOTIFY if added_track.platform == 'spotify' else Emojis.QUEUE} Enqueued **{total_added}** tracks\n"
                             f"{Emojis.S_ARROW} **First:** `{added_track.clean_title}`\n"
@@ -3193,30 +3222,53 @@ class Music(commands.Cog):
                         color=BRAND_COLOR
                     )
                     if added_track.thumbnail:
-                        embed.set_thumbnail(url=added_track.thumbnail)
+                        multi_embed.set_thumbnail(url=added_track.thumbnail)
                     if progress_shown:
                         try:
                             await interaction.delete_original_response()
                         except Exception:
                             pass
                     if interaction.response.is_done():
-                        await interaction.followup.send(embed=embed)
+                        enq_msg = await interaction.followup.send(embed=multi_embed, wait=True)
                     else:
-                        await interaction.response.send_message(embed=embed)
+                        await interaction.response.send_message(embed=multi_embed)
+                        try:
+                            enq_msg = await interaction.original_response()
+                        except Exception:
+                            enq_msg = None
                 else:
-                    view = TrackEnqueuedLayoutView(added_track, position=queue.size)
+                    view = TrackEnqueuedLayoutView(added_track, position=enq_position)
                     edited = False
                     if allow_in_place and interaction.response.is_done():
                         try:
-                            await interaction.edit_original_response(view=view)
+                            enq_msg = await interaction.edit_original_response(view=view)
+                            if enq_msg is None:
+                                enq_msg = await interaction.original_response()
                             edited = True
                         except Exception:
                             edited = False
+                            enq_msg = None
                     if not edited:
                         if interaction.response.is_done():
-                            await interaction.followup.send(view=view)
+                            enq_msg = await interaction.followup.send(view=view, wait=True)
                         else:
                             await interaction.response.send_message(view=view)
+                            try:
+                                enq_msg = await interaction.original_response()
+                            except Exception:
+                                enq_msg = None
+
+            asyncio.create_task(
+                self._resolve_and_update_queued_tracks(
+                    queue,
+                    tracks,
+                    card_msg=enq_msg,
+                    added_track=added_track,
+                    position=enq_position,
+                    is_multi=(total_added > 1),
+                    multi_embed=multi_embed,
+                )
+            )
 
             for t in tracks:
                 try:
@@ -3257,6 +3309,132 @@ class Music(commands.Cog):
             except Exception:
                 pass
 
+    async def _resolve_track_official_artwork(self, track: Optional[Track]) -> Optional[str]:
+        """Resolves official square artwork for any track and populates caches without delaying playback."""
+        if not track or getattr(track, "is_radio", False) or getattr(track, "is_live", False) or getattr(track, "platform", "") == "radio":
+            return getattr(track, "thumbnail", None) if track else None
+        from services.artwork_service import ArtworkService, is_fallback_artwork, is_unofficial_video_artwork
+
+        cur_thumb = getattr(track, "thumbnail", None)
+        if cur_thumb and not is_fallback_artwork(cur_thumb) and not is_unofficial_video_artwork(cur_thumb):
+            return cur_thumb
+
+        hit, cached_art = ArtworkService.get_cached(track.clean_title or track.title or "", track.author or "")
+        if hit and cached_art and not is_fallback_artwork(cached_art) and not is_unofficial_video_artwork(cached_art):
+            self.service.update_cached_track_artwork(track, cached_art)
+            return cached_art
+
+        official = await ArtworkService.resolve_official_artwork(
+            track.clean_title or track.title or "",
+            track.author or "",
+            track.url or "",
+            existing_thumb=None,
+            platform=track.platform or "youtube",
+        )
+        if official and not is_fallback_artwork(official) and not is_unofficial_video_artwork(official):
+            self.service.update_cached_track_artwork(track, official)
+            return official
+        return None
+
+    async def _resolve_and_update_queued_tracks(
+        self,
+        queue: GuildMusicQueue,
+        tracks: list[Track],
+        card_msg: Optional[discord.Message] = None,
+        added_track: Optional[Track] = None,
+        position: int = 0,
+        is_multi: bool = False,
+        multi_embed: Optional[discord.Embed] = None,
+    ) -> None:
+        """Resolves official artwork for queued tracks in background and refreshes Discord queued cards + Web Queue."""
+        try:
+            any_updated = False
+            primary = added_track or (tracks[0] if tracks else None)
+            if primary is not None:
+                prev_thumb = getattr(primary, "thumbnail", None)
+                official = await self._resolve_track_official_artwork(primary)
+                if official and official != prev_thumb:
+                    any_updated = True
+                    if card_msg is not None:
+                        try:
+                            if is_multi and multi_embed is not None:
+                                multi_embed.set_thumbnail(url=official)
+                                await card_msg.edit(embed=multi_embed)
+                            else:
+                                await card_msg.edit(view=TrackEnqueuedLayoutView(primary, position=position or 1))
+                        except Exception as ed_err:
+                            log.debug(f"[Queued Card Edit] {ed_err}")
+                    self.notify_dashboard(queue.guild_id)
+
+            for trk in tracks[:15]:
+                if trk is primary:
+                    continue
+                prev_t = getattr(trk, "thumbnail", None)
+                res_t = await self._resolve_track_official_artwork(trk)
+                if res_t and res_t != prev_t:
+                    any_updated = True
+
+            if any_updated:
+                self.notify_dashboard(queue.guild_id)
+        except Exception as err:
+            log.debug(f"[Queued Artwork Task] {err}")
+
+    async def _send_or_refresh_queue_view(
+        self,
+        target: Any,
+        queue: GuildMusicQueue,
+        user_id: int,
+        *,
+        is_interaction: bool = False,
+        ephemeral: bool = True,
+        delete_after: Optional[float] = None,
+    ) -> None:
+        """Sends Queue embed cleanly and upgrades thumbnail/list with official artwork if any item was deferred."""
+        embed = self.build_queue_embed(queue)
+        view = QueueLayoutView(self, queue, user_id)
+        sent_msg = None
+        if is_interaction:
+            if target.response.is_done():
+                sent_msg = await target.followup.send(embed=embed, view=view, ephemeral=ephemeral, wait=True)
+            else:
+                await target.response.send_message(embed=embed, view=view, ephemeral=ephemeral)
+                try:
+                    sent_msg = await target.original_response()
+                except Exception:
+                    sent_msg = None
+        else:
+            sent_msg = await target.send(embed=embed, view=view, delete_after=delete_after)
+
+        missing = []
+        try:
+            from services.artwork_service import is_fallback_artwork, is_unofficial_video_artwork
+            to_check = list(queue.tracks[:10]) + ([queue.current_track] if queue.current_track else [])
+            for t in to_check:
+                if t and not getattr(t, "is_radio", False) and not getattr(t, "is_live", False):
+                    th = getattr(t, "thumbnail", None)
+                    if is_fallback_artwork(th) or is_unofficial_video_artwork(th):
+                        missing.append(t)
+        except Exception:
+            missing = []
+
+        if missing:
+            async def _refresh_q():
+                try:
+                    updated = False
+                    for t in missing:
+                        if await self._resolve_track_official_artwork(t):
+                            updated = True
+                    if updated:
+                        self.notify_dashboard(queue.guild_id)
+                        if sent_msg is not None:
+                            try:
+                                await sent_msg.edit(embed=self.build_queue_embed(queue), view=view)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+            asyncio.create_task(_refresh_q())
+
     async def _resolve_and_update_artwork(
         self,
         queue: GuildMusicQueue,
@@ -3265,25 +3443,9 @@ class Music(commands.Cog):
     ) -> Optional[str]:
         """Resolves official square artwork without delaying playback and refreshes active Discord/Web cards safely."""
         try:
-            if getattr(track, "is_radio", False) or getattr(track, "is_live", False) or getattr(track, "platform", "") == "radio":
-                return getattr(track, "thumbnail", None)
-            from services.artwork_service import ArtworkService, is_fallback_artwork, is_unofficial_video_artwork
-
-            cur_thumb = getattr(track, "thumbnail", None)
-            if cur_thumb and not is_fallback_artwork(cur_thumb) and not is_unofficial_video_artwork(cur_thumb):
-                return cur_thumb
-
-            official = await ArtworkService.resolve_official_artwork(
-                track.clean_title or track.title or "",
-                track.author or "",
-                track.url or "",
-                existing_thumb=None,
-                platform=track.platform or "youtube",
-            )
-            if not official or is_fallback_artwork(official) or is_unofficial_video_artwork(official):
+            official = await self._resolve_track_official_artwork(track)
+            if not official:
                 return None
-
-            self.service.update_cached_track_artwork(track, official)
 
             # Stale-track guard: never touch Discord card or dashboard if song changed/stopped
             if queue.playback_token != playback_token or queue.current_track is not track:
@@ -4425,6 +4587,9 @@ class Music(commands.Cog):
             first_track = tracks.pop(0)
             queue.tracks.extend(tracks)
             await self.play_track(queue, first_track)
+            if queue.tracks:
+                self.service.schedule_pre_resolve(queue, delay=0.8)
+                asyncio.create_task(self._resolve_and_update_queued_tracks(queue, tracks))
 
             rendered_token = queue.playback_token
             queue._card_send_in_flight = True
@@ -4458,10 +4623,13 @@ class Music(commands.Cog):
             total_added = len(tracks)
             queue.tracks.extend(tracks)
             added_track = tracks[0]
+            enq_position = queue.size
+            enq_msg = None
+            multi_embed = None
 
             if dedicated and ctx.channel.id != dedicated.id:
                 if total_added > 1:
-                    embed = discord.Embed(
+                    multi_embed = discord.Embed(
                         description=format_discord_emojis(
                             f"### {Emojis.SPOTIFY if added_track.platform == 'spotify' else Emojis.QUEUE} Enqueued **{total_added}** tracks\n"
                             f"{Emojis.S_ARROW} **First:** `{added_track.clean_title}`\n"
@@ -4470,11 +4638,11 @@ class Music(commands.Cog):
                         color=BRAND_COLOR
                     )
                     if added_track.thumbnail:
-                        embed.set_thumbnail(url=added_track.thumbnail)
-                    await dedicated.send(embed=embed)
+                        multi_embed.set_thumbnail(url=added_track.thumbnail)
+                    enq_msg = await dedicated.send(embed=multi_embed)
                 else:
-                    view = TrackEnqueuedLayoutView(added_track, position=queue.size)
-                    await dedicated.send(view=view)
+                    view = TrackEnqueuedLayoutView(added_track, position=enq_position)
+                    enq_msg = await dedicated.send(view=view)
 
                 conf_desc = (
                     f"### {Emojis.QUEUE} Added **{total_added}** track(s) to queue\n"
@@ -4483,7 +4651,7 @@ class Music(commands.Cog):
                 await ctx.send(embed=make_success_embed(conf_desc))
             else:
                 if total_added > 1:
-                    embed = discord.Embed(
+                    multi_embed = discord.Embed(
                         description=format_discord_emojis(
                             f"### {Emojis.SPOTIFY if added_track.platform == 'spotify' else Emojis.QUEUE} Enqueued **{total_added}** tracks\n"
                             f"{Emojis.S_ARROW} **First:** `{added_track.clean_title}`\n"
@@ -4492,11 +4660,24 @@ class Music(commands.Cog):
                         color=BRAND_COLOR
                     )
                     if added_track.thumbnail:
-                        embed.set_thumbnail(url=added_track.thumbnail)
-                    await ctx.send(embed=embed)
+                        multi_embed.set_thumbnail(url=added_track.thumbnail)
+                    enq_msg = await ctx.send(embed=multi_embed)
                 else:
-                    view = TrackEnqueuedLayoutView(added_track, position=queue.size)
-                    await ctx.send(view=view)
+                    view = TrackEnqueuedLayoutView(added_track, position=enq_position)
+                    enq_msg = await ctx.send(view=view)
+
+            self.service.schedule_pre_resolve(queue, delay=0.2)
+            asyncio.create_task(
+                self._resolve_and_update_queued_tracks(
+                    queue,
+                    tracks,
+                    card_msg=enq_msg,
+                    added_track=added_track,
+                    position=enq_position,
+                    is_multi=(total_added > 1),
+                    multi_embed=multi_embed,
+                )
+            )
 
     async def start_radio_for_ctx(self, ctx: commands.Context, station_id: str):
         vc = await self.ensure_voice_ctx(ctx)
@@ -4907,9 +5088,9 @@ class Music(commands.Cog):
         else:
             if queue.autoplay and not getattr(queue, "prefetched_autoplay_track", None):
                 AutoPlayService.get_instance().trigger_prefetch(queue, self.service)
-            embed = self.build_queue_embed(queue)
-            view = QueueLayoutView(self, queue, interaction.user.id)
-            await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+            await self._send_or_refresh_queue_view(
+                interaction, queue, interaction.user.id, is_interaction=True, ephemeral=True
+            )
 
     @app_commands.command(name="remove", description="Remove a specific song from the upcoming queue.")
     @app_commands.describe(position="The position number of the song to remove (from /queue)")
@@ -5478,9 +5659,9 @@ class Music(commands.Cog):
         else:
             if queue.autoplay and not getattr(queue, "prefetched_autoplay_track", None):
                 AutoPlayService.get_instance().trigger_prefetch(queue, self.service)
-            embed = self.build_queue_embed(queue)
-            view = QueueLayoutView(self, queue, ctx.author.id)
-            await ctx.send(embed=embed, view=view, delete_after=30)
+            await self._send_or_refresh_queue_view(
+                ctx, queue, ctx.author.id, is_interaction=False, delete_after=30
+            )
             if ctx.message:
                 asyncio.create_task(_delayed_delete_msg(ctx.message, 30))
 

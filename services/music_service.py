@@ -901,18 +901,31 @@ class MusicService:
         return results
 
     def schedule_pre_resolve(self, queue: GuildMusicQueue, delay: float = 0.8) -> None:
-        """Asynchronously pre-resolves the next track in queue so transitions start instantly."""
+        """Asynchronously pre-resolves stream URL & official artwork for upcoming queued tracks."""
         if not queue or not queue.tracks:
             return
         next_track = queue.tracks[0]
-        if getattr(next_track, "is_radio", False) or getattr(next_track, "platform", "") == "radio":
-            return
-        if self._get_valid_cached_stream(next_track):
-            return
-        if (
-            getattr(next_track, "stream_url", "").startswith("http")
-            and time.time() < getattr(next_track, "_stream_expires_at", 0.0)
-        ):
+        is_radio = bool(getattr(next_track, "is_radio", False) or getattr(next_track, "platform", "") == "radio")
+        is_live = bool(getattr(next_track, "is_live", False))
+
+        has_valid_stream = bool(
+            self._get_valid_cached_stream(next_track)
+            or (
+                getattr(next_track, "stream_url", "").startswith("http")
+                and time.time() < getattr(next_track, "_stream_expires_at", 0.0)
+            )
+        )
+        needs_stream = (not is_radio) and (not has_valid_stream)
+
+        needs_art = False
+        if not is_radio and not is_live:
+            try:
+                from services.artwork_service import is_fallback_artwork, is_unofficial_video_artwork
+                needs_art = is_fallback_artwork(next_track.thumbnail) or is_unofficial_video_artwork(next_track.thumbnail)
+            except Exception:
+                needs_art = not bool(getattr(next_track, "thumbnail", None))
+
+        if not needs_stream and not needs_art:
             return
 
         existing = getattr(queue, "preresolve_task", None)
@@ -929,8 +942,8 @@ class MusicService:
                     return
                 trk = queue.tracks[0]
                 t_pre = time.perf_counter()
-                await self.refresh_stream_url(trk)
-                # Also warm square cover artwork in background cache while waiting
+                if needs_stream:
+                    await self.refresh_stream_url(trk)
                 if not trk.is_live and not trk.is_radio:
                     try:
                         from services.artwork_service import ArtworkService, is_fallback_artwork, is_unofficial_video_artwork

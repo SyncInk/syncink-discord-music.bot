@@ -459,6 +459,158 @@ class TestNowPlayingArtworkCardSync(unittest.IsolatedAsyncioTestCase):
         finally:
             self.svc.remove_queue(gid)
 
+    async def test_queued_card_and_queue_view_resolve_official_cover(self):
+        """
+        1) Adding a track to an already-playing queue via /play resolves deferred official artwork
+           and edits the 'Queued at position #1' TrackEnqueuedLayoutView card from logo to cover.
+        2) Opening /queue sets official artwork thumbnail & refreshes if initially missing.
+        3) schedule_pre_resolve still resolves official cover even if stream URL is already cached.
+        """
+        gid = 610005
+        q = self.svc.get_queue(gid)
+        try:
+            q.voice_client = self._make_fake_vc()
+            q.voice_client.is_playing.return_value = True
+            member = self._make_member()
+
+            # Currently playing track (with deferred artwork not yet cached)
+            cur_trk = Track(
+                title="Active Track",
+                clean_title="Active Track",
+                author="Artist A",
+                duration=210,
+                url="https://www.youtube.com/watch?v=active_1",
+                stream_url="https://cdn.example/active",
+                thumbnail=None,
+                platform="youtube",
+                requested_by=member,
+            )
+            q.current_track = cur_trk
+
+            queued_cover = "https://is1-ssl.mzstatic.com/image/thumb/queued_600x600bb.jpg"
+            queued_trk = Track(
+                title="Queued Song",
+                clean_title="Queued Song",
+                author="Artist B",
+                duration=240,
+                url="https://www.youtube.com/watch?v=queued_2",
+                stream_url="https://cdn.example/queued",
+                thumbnail=None,  # deferred by /play
+                platform="youtube",
+                requested_by=member,
+                _stream_resolved_at=1e12,
+                _stream_expires_at=9e12,
+            )
+
+            art_gate = asyncio.Event()
+
+            async def _slow_q_art(title, *args, **kwargs):
+                await art_gate.wait()
+                return queued_cover
+
+            enq_msg = MagicMock(edit=AsyncMock(), delete=AsyncMock())
+            sent_enq_views = []
+
+            async def _followup_send(embed=None, view=None, wait=False, **kw):
+                if view is not None:
+                    sent_enq_views.append(view)
+                return enq_msg
+
+            async def _capture_edit_orig(view=None, **kw):
+                if view is not None:
+                    sent_enq_views.append(view)
+                return enq_msg
+
+            inter = MagicMock(spec=discord.Interaction)
+            inter.guild = SimpleNamespace(id=gid, voice_client=q.voice_client)
+            inter.guild_id = gid
+            inter.user = member
+            inter.channel_id = 7005
+            inter.channel = MagicMock(spec=discord.TextChannel, id=7005)
+            inter.response = MagicMock(
+                is_done=MagicMock(return_value=True),
+                defer=AsyncMock(),
+                send_message=AsyncMock(),
+            )
+            inter.followup = MagicMock(send=AsyncMock(side_effect=_followup_send))
+            inter.edit_original_response = AsyncMock(side_effect=_capture_edit_orig)
+            inter.original_response = AsyncMock(return_value=enq_msg)
+            inter.delete_original_response = AsyncMock()
+
+            with patch.object(self.cog, "ensure_voice", new=AsyncMock(return_value=q.voice_client)), \
+                 patch.object(self.cog, "get_dedicated_text_channel", new=AsyncMock(return_value=None)), \
+                 patch.object(self.svc, "search_and_extract", new=AsyncMock(return_value=[queued_trk])), \
+                 patch.object(ArtworkService, "resolve_official_artwork", side_effect=_slow_q_art):
+                await self.cog.slash_play.callback(self.cog, inter, query="Queued Song", platform="auto")
+                self.assertEqual(len(q.tracks), 1)
+                self.assertEqual(len(sent_enq_views), 1)
+                self.assertEqual(_extract_thumbnail_urls(sent_enq_views[0]), [MAIN_LOGO_URL])
+
+                # Release deferred artwork -> edits TrackEnqueuedLayoutView message with official cover
+                art_gate.set()
+                await asyncio.sleep(0.05)
+
+            self.assertEqual(queued_trk.thumbnail, queued_cover)
+            self.assertGreaterEqual(enq_msg.edit.await_count, 1)
+            edited_enq = enq_msg.edit.call_args.kwargs["view"]
+            self.assertEqual(_extract_thumbnail_urls(edited_enq), [queued_cover])
+
+            # /queue embed picks official cover thumbnail for upcoming queued song
+            q_emb = self.cog.build_queue_embed(q)
+            self.assertEqual(q_emb.thumbnail.url, queued_cover)
+
+            # _send_or_refresh_queue_view upgrades deferred Queue embed thumbnail once resolved
+            q_msg = MagicMock(edit=AsyncMock())
+            q_inter = MagicMock(spec=discord.Interaction)
+            q_inter.user = member
+            q_inter.response = MagicMock(is_done=MagicMock(return_value=False), send_message=AsyncMock())
+            q_inter.original_response = AsyncMock(return_value=q_msg)
+            q_inter.followup = MagicMock(send=AsyncMock(return_value=q_msg))
+            deferred_q_trk = Track(
+                title="Queue Lazy Art",
+                clean_title="Queue Lazy Art",
+                author="Artist D",
+                duration=220,
+                url="https://www.youtube.com/watch?v=lazy_q",
+                stream_url="https://cdn.example/lazy",
+                thumbnail=None,
+                platform="youtube",
+                requested_by=member,
+            )
+            q.current_track.thumbnail = None
+            q.tracks = [deferred_q_trk]
+            q_lazy_art = "https://is1-ssl.mzstatic.com/image/thumb/q_lazy_600x600bb.jpg"
+            with patch.object(ArtworkService, "resolve_official_artwork", new=AsyncMock(return_value=q_lazy_art)):
+                await self.cog._send_or_refresh_queue_view(q_inter, q, member.id, is_interaction=True, ephemeral=True)
+                await asyncio.sleep(0.05)
+            self.assertEqual(q_msg.edit.await_count, 1)
+            self.assertEqual(q_msg.edit.call_args.kwargs["embed"].thumbnail.url, q_lazy_art)
+
+            # schedule_pre_resolve must still resolve artwork when stream URL is already cached
+            q2_trk = Track(
+                title="StreamCachedNoArt",
+                clean_title="StreamCachedNoArt",
+                author="Artist C",
+                duration=200,
+                url="https://www.youtube.com/watch?v=stream_cached_3",
+                stream_url="https://cdn.example/cached",
+                thumbnail=None,
+                platform="youtube",
+                requested_by=member,
+                _stream_resolved_at=1e12,
+                _stream_expires_at=9e12,
+            )
+            q.tracks = [q2_trk]
+            q.preresolve_task = None
+            pre_cover = "https://is1-ssl.mzstatic.com/image/thumb/pre_600x600bb.jpg"
+            with patch.object(ArtworkService, "resolve_official_artwork", new=AsyncMock(return_value=pre_cover)):
+                self.svc.schedule_pre_resolve(q, delay=0.0)
+                if q.preresolve_task:
+                    await q.preresolve_task
+            self.assertEqual(q2_trk.thumbnail, pre_cover)
+        finally:
+            self.svc.remove_queue(gid)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -499,7 +499,13 @@ class DashboardAPI:
             from cogs.music import MusicPlayerLayoutView, TrackEnqueuedLayoutView
             if is_enqueued and track:
                 view = TrackEnqueuedLayoutView(track, position=enqueued_position)
-                await queue.text_channel.send(view=view)
+                enq_msg = await queue.text_channel.send(view=view)
+                if hasattr(music_cog, "_resolve_and_update_queued_tracks"):
+                    asyncio.create_task(
+                        music_cog._resolve_and_update_queued_tracks(
+                            queue, [track], card_msg=enq_msg, added_track=track, position=enqueued_position
+                        )
+                    )
             else:
                 rendered_token = queue.playback_token
                 rendered_track = track or queue.current_track
@@ -2055,10 +2061,18 @@ class DashboardAPI:
                         await music_cog.play_track(queue, trk)
                         await cls._send_discord_player_card(bot, guild, queue, trk, is_enqueued=False)
                     else:
+                        if not getattr(trk, "thumbnail", None) and r.get("thumbnail"):
+                            from services.artwork_service import is_fallback_artwork, is_unofficial_video_artwork
+                            db_th = r.get("thumbnail")
+                            if db_th and not is_fallback_artwork(db_th) and not is_unofficial_video_artwork(db_th):
+                                trk.thumbnail = db_th
                         queue.tracks.append(trk)
                     enqueued_count += 1
             except Exception as e:
                 log.warning(f"Failed to enqueue playlist track {r.get('title')}: {e}")
+
+        if music_cog and queue.tracks and hasattr(music_cog, "_resolve_and_update_queued_tracks"):
+            asyncio.create_task(music_cog._resolve_and_update_queued_tracks(queue, list(queue.tracks[:15])))
 
         await DashboardWebSocketManager.get_instance().broadcast_playback_update(guild_id, bot)
         return aiohttp.web.json_response({
