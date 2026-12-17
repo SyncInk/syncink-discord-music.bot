@@ -1,7 +1,7 @@
 import os
 import secrets
 import aiohttp
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any, List
 from database import db
 from utils.logger import log
@@ -91,7 +91,11 @@ class DashboardAuthManager:
         avatar = user_data.get("avatar")
         access_token = token_data.get("access_token", "")
         refresh_token = token_data.get("refresh_token", "")
-        expires_in = token_data.get("expires_in", 604800)
+        try:
+            expires_in = min(int(token_data.get("expires_in", 604800) or 604800), 7 * 86400)
+        except (TypeError, ValueError):
+            expires_in = 7 * 86400
+        expires_in = max(60, expires_in)
         expires_at = datetime.utcnow() + timedelta(seconds=expires_in)
 
         query = """
@@ -122,11 +126,22 @@ class DashboardAuthManager:
             except Exception:
                 expires_at = None
 
+        if expires_at is not None and getattr(expires_at, "tzinfo", None) is not None:
+            expires_at = expires_at.astimezone(timezone.utc).replace(tzinfo=None)
+
         if expires_at and expires_at < datetime.utcnow():
             await self.destroy_session(session_id)
             return None
 
         return dict(row)
+
+    async def cleanup_expired_sessions(self) -> int:
+        """Deletes expired sessions from storage."""
+        try:
+            res = await db.execute("DELETE FROM user_sessions WHERE expires_at < CURRENT_TIMESTAMP")
+            return int(res.split()[-1]) if isinstance(res, str) and res.split() and res.split()[-1].isdigit() else 0
+        except Exception:
+            return 0
 
     async def destroy_session(self, session_id: str):
         """Removes a session from database."""

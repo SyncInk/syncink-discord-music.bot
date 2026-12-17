@@ -775,6 +775,48 @@ class MusicService:
         track._stream_resolved_at = 0.0
         track._stream_expires_at = 0.0
 
+    def clear_user_history_from_queues(self, user_id: int) -> int:
+        """Removes queue.history entries requested by `user_id` across active guild queues."""
+        if not user_id:
+            return 0
+        uid = int(user_id)
+        removed = 0
+        for q in list(self.queues.values()):
+            if getattr(q, "history", None):
+                before = len(q.history)
+                q.history = [
+                    t for t in q.history
+                    if getattr(getattr(t, "requested_by", None), "id", None) != uid
+                ]
+                removed += max(0, before - len(q.history))
+        return removed
+
+    def purge_user_references(self, user_id: int) -> int:
+        """Detaches all in-memory track/queue requester references for `user_id` without killing playback."""
+        if not user_id:
+            return 0
+        uid = int(user_id)
+        touched = 0
+        for q in list(self.queues.values()):
+            for trk in ([q.current_track] + list(getattr(q, "tracks", []) or []) + [getattr(q, "prefetched_autoplay_track", None)]):
+                if trk is not None and getattr(getattr(trk, "requested_by", None), "id", None) == uid:
+                    trk.requested_by = None
+                    touched += 1
+            if getattr(q, "history", None):
+                before = len(q.history)
+                q.history = [
+                    t for t in q.history
+                    if getattr(getattr(t, "requested_by", None), "id", None) != uid
+                ]
+                touched += max(0, before - len(q.history))
+            for meta_attr in ("last_autoplay_meta", "prefetched_autoplay_meta"):
+                meta = getattr(q, meta_attr, None)
+                if isinstance(meta, dict):
+                    if meta.get("user_id") == uid or meta.get("listener_id") == uid:
+                        setattr(q, meta_attr, None)
+                        touched += 1
+        return touched
+
     def update_cached_track_artwork(self, track: Track, artwork_url: str) -> None:
         """Updates cached stream and search templates with a resolved official square cover URL."""
         if not artwork_url or not isinstance(artwork_url, str):

@@ -3833,10 +3833,13 @@ class Music(commands.Cog):
                             if human_members:
                                 user_id = human_members[0].id
 
-                        async def _record_history_log(gid, uid, title, author, url, dur, plat, thumb, trk_obj=None, art_fut=None):
+                        async def _record_history_log(gid, uid, title, author, url, dur, plat, thumb, trk_obj=None, art_fut=None, started_at=0.0):
                             try:
                                 from database import db
                                 from services.artwork_service import ArtworkService, is_fallback_artwork, is_unofficial_video_artwork
+                                autoplay = AutoPlayService.get_instance()
+                                if uid and autoplay.is_user_deleted_since(uid, started_at):
+                                    return
                                 # Verify user preference for private listening if user id is known
                                 if uid:
                                     pref = await db.fetchrow("SELECT private_listening FROM user_preferences WHERE discord_user_id = $1", uid)
@@ -3873,6 +3876,9 @@ class Music(commands.Cog):
                                                     except Exception:
                                                         pass
 
+                                if uid and autoplay.is_user_deleted_since(uid, started_at):
+                                    return
+
                                 q = """
                                     INSERT INTO listening_history (guild_id, discord_user_id, track_title, track_author, track_url, duration, platform, thumbnail_url)
                                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -3893,6 +3899,7 @@ class Music(commands.Cog):
                             track.thumbnail or "",
                             track,
                             artwork_task,
+                            time.time(),
                         ))
                     except Exception as log_err:
                         log.warning(f"[Listening History Task Init] {log_err}")
@@ -5383,13 +5390,16 @@ class Music(commands.Cog):
 
     @app_commands.command(name="invite", description="Get the official bot invite link to add SyncInk Radio to your server.")
     async def slash_invite(self, interaction: discord.Interaction):
+        from services.release_config import BOT_INVITE_PERMISSION_NAMES, get_bot_invite_url
+
         client_id = self.bot.user.id if self.bot.user else 1500567606648897819
-        invite_url = f"https://discord.com/oauth2/authorize?client_id={client_id}&permissions=8&scope=bot%20applications.commands"
+        invite_url = get_bot_invite_url(client_id)
+        perms_summary = ", ".join(BOT_INVITE_PERMISSION_NAMES)
         embed = discord.Embed(
             title=f"{Emojis.SYNCINK_MUSIC} Invite SyncInk Radio",
             description=(
                 "Bring high-fidelity 24/7 radio, YouTube, Spotify, and AI AutoPlay to your server!\n\n"
-                f"{Emojis.APPROVED} **Permissions Included:** Voice Connect, Speak, Embed Links, External Emojis\n"
+                f"{Emojis.APPROVED} **Permissions Included:** {perms_summary}\n"
                 f"{Emojis.CHECK_YES} **Installation Scope:** Guild Server Bot + Slash Commands\n\n"
                 f"[**Click here to invite SyncInk Radio**]({invite_url})"
             ),
@@ -5923,12 +5933,16 @@ class Music(commands.Cog):
 
     @commands.command(name="invite", description="Get the official bot invite link to add SyncInk Radio to any server.")
     async def cmd_invite(self, ctx: commands.Context):
+        from services.release_config import BOT_INVITE_PERMISSION_NAMES, get_bot_invite_url
+
         client_id = self.bot.user.id if self.bot.user else 1500567606648897819
-        invite_url = f"https://discord.com/oauth2/authorize?client_id={client_id}&permissions=36700160&scope=bot%20applications.commands"
+        invite_url = get_bot_invite_url(client_id)
+        perms_summary = ", ".join(BOT_INVITE_PERMISSION_NAMES)
         embed = discord.Embed(
             title=f"{Emojis.SYNCINK_MUSIC} Invite SyncInk Radio",
             description=(
                 "Bring high-fidelity 24/7 radio, YouTube, Spotify, and AI AutoPlay to your server!\n\n"
+                f"{Emojis.APPROVED} **Permissions Included:** {perms_summary}\n"
                 f"[**Click here to invite SyncInk Radio**]({invite_url})"
             ),
             color=BRAND_COLOR

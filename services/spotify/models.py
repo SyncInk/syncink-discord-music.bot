@@ -88,7 +88,6 @@ class SpotifyUserAuth:
     discord_user_id: int
     spotify_user_id: str
     display_name: Optional[str]
-    email: Optional[str]
     access_token: Optional[str]
     encrypted_refresh_token: Optional[str]
     expires_at: float = 0.0

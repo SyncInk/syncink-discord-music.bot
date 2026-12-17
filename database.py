@@ -101,6 +101,20 @@ class DatabaseManager:
                         """)
                         await conn.execute("CREATE INDEX IF NOT EXISTS idx_spotify_playlists_user ON user_spotify_playlists(discord_user_id);")
                         await conn.execute("""
+                            CREATE TABLE IF NOT EXISTS user_legal_acceptances (
+                                discord_user_id BIGINT PRIMARY KEY,
+                                policy_version TEXT NOT NULL,
+                                accepted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                            );
+                        """)
+                        await conn.execute("ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS legal_accepted_version TEXT;")
+                        await conn.execute("ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS legal_accepted_at TIMESTAMP;")
+                        await conn.execute("ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS whats_new_seen_version TEXT;")
+                        await conn.execute("ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS whats_new_seen_at TIMESTAMP;")
+                        await conn.execute("UPDATE spotify_users SET email = NULL WHERE email IS NOT NULL;")
+                        await conn.execute("DELETE FROM user_sessions WHERE expires_at < CURRENT_TIMESTAMP;")
+                        await conn.execute("""
                             UPDATE spotify_users
                             SET display_name = COALESCE(user_sessions.global_name, user_sessions.username)
                             FROM user_sessions
@@ -301,6 +315,43 @@ class DatabaseManager:
                         cursor.execute(f"ALTER TABLE spotify_oauth_states ADD COLUMN {col_name} {col_type};")
                     except Exception:
                         pass
+
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS user_legal_acceptances (
+                    discord_user_id INTEGER PRIMARY KEY,
+                    policy_version TEXT NOT NULL,
+                    accepted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+
+            cursor.execute("PRAGMA table_info(user_sessions);")
+            session_cols = {col[1] for col in cursor.fetchall()}
+            for col_name, col_type in [("legal_accepted_version", "TEXT"), ("legal_accepted_at", "TIMESTAMP")]:
+                if col_name not in session_cols:
+                    try:
+                        cursor.execute(f"ALTER TABLE user_sessions ADD COLUMN {col_name} {col_type};")
+                    except Exception:
+                        pass
+
+            cursor.execute("PRAGMA table_info(user_preferences);")
+            pref_cols = {col[1] for col in cursor.fetchall()}
+            for col_name, col_type in [("whats_new_seen_version", "TEXT"), ("whats_new_seen_at", "TIMESTAMP")]:
+                if col_name not in pref_cols:
+                    try:
+                        cursor.execute(f"ALTER TABLE user_preferences ADD COLUMN {col_name} {col_type};")
+                    except Exception:
+                        pass
+
+            # Purge legacy stored Spotify emails and expired dashboard sessions
+            try:
+                cursor.execute("UPDATE spotify_users SET email = NULL WHERE email IS NOT NULL;")
+            except Exception:
+                pass
+            try:
+                cursor.execute("DELETE FROM user_sessions WHERE expires_at < CURRENT_TIMESTAMP;")
+            except Exception:
+                pass
 
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_history_user ON listening_history(discord_user_id);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_history_played_at ON listening_history(played_at);")

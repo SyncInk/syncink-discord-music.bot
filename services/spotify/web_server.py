@@ -238,7 +238,6 @@ class SpotifyWebServer:
                 "connected": True,
                 "spotify_user_id": user_auth.spotify_user_id,
                 "display_name": user_auth.display_name,
-                "email": user_auth.email,
             })
         return aiohttp.web.json_response({"connected": False})
 

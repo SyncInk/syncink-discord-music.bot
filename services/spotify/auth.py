@@ -25,7 +25,6 @@ class SpotifyUserAuthManager:
 
     DEFAULT_SCOPES = [
         "user-read-private",
-        "user-read-email",
         "playlist-read-private",
         "playlist-read-collaborative",
         "user-top-read",
@@ -252,34 +251,32 @@ class SpotifyUserAuthManager:
 
         spotify_user_id = profile_data.get("id") or (f"@{discord_username}" if discord_username else f"user_{discord_user_id}")
         display_name = profile_data.get("display_name") or discord_username or "Spotify User"
-        email = profile_data.get("email")
 
         # Encrypt the refresh token before database storage
         encrypted_rt = TokenEncryptor.encrypt(refresh_token) if refresh_token else ""
 
-        # Store or update in database
+        # Store or update in database (email is not requested or stored)
         await db.execute(
             """
             INSERT INTO spotify_users (
                 discord_user_id, spotify_user_id, display_name, email,
                 encrypted_refresh_token, scope, updated_at
-            ) VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)
+            ) VALUES ($1, $2, $3, NULL, $4, $5, CURRENT_TIMESTAMP)
             ON CONFLICT (discord_user_id) DO UPDATE SET
                 spotify_user_id = $2,
                 display_name = $3,
-                email = $4,
-                encrypted_refresh_token = $5,
-                scope = $6,
+                email = NULL,
+                encrypted_refresh_token = $4,
+                scope = $5,
                 updated_at = CURRENT_TIMESTAMP;
             """,
-            discord_user_id, spotify_user_id, display_name, email, encrypted_rt, scope
+            discord_user_id, spotify_user_id, display_name, encrypted_rt, scope
         )
 
         user_auth = SpotifyUserAuth(
             discord_user_id=discord_user_id,
             spotify_user_id=spotify_user_id,
             display_name=display_name,
-            email=email,
             access_token=access_token,
             encrypted_refresh_token=encrypted_rt,
             expires_at=time.time() + expires_in,
@@ -371,7 +368,7 @@ class SpotifyUserAuthManager:
             return self._user_tokens[discord_user_id]
 
         row = await db.fetchrow(
-            "SELECT spotify_user_id, display_name, email, encrypted_refresh_token, scope FROM spotify_users WHERE discord_user_id = $1;",
+            "SELECT spotify_user_id, display_name, encrypted_refresh_token, scope FROM spotify_users WHERE discord_user_id = $1;",
             discord_user_id
         )
         if not row:
@@ -397,7 +394,6 @@ class SpotifyUserAuthManager:
             discord_user_id=discord_user_id,
             spotify_user_id=spotify_user_id,
             display_name=display_name,
-            email=row["email"],
             access_token=None,
             encrypted_refresh_token=row["encrypted_refresh_token"],
             expires_at=0.0,
@@ -407,10 +403,18 @@ class SpotifyUserAuthManager:
         return user_auth
 
     async def unlink_user(self, discord_user_id: int) -> bool:
-        """Disconnects a user's Spotify account and purges stored tokens."""
+        """Disconnects a user's Spotify account and purges stored tokens and saved Spotify playlists."""
         self._user_tokens.pop(discord_user_id, None)
         res = await db.execute("DELETE FROM spotify_users WHERE discord_user_id = $1;", discord_user_id)
-        log.info(f"[Spotify Auth] Unlinked Spotify account for Discord user {discord_user_id}.")
+        try:
+            await db.execute("DELETE FROM user_spotify_playlists WHERE discord_user_id = $1;", discord_user_id)
+        except Exception:
+            pass
+        try:
+            await db.execute("DELETE FROM spotify_oauth_states WHERE discord_user_id = $1;", discord_user_id)
+        except Exception:
+            pass
+        log.info(f"[Spotify Auth] Unlinked Spotify account and saved playlists for Discord user {discord_user_id}.")
         return res != "0"
 
     async def get_user_playlists(self, discord_user_id: int, limit: int = 50) -> List[Dict[str, Any]]:

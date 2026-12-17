@@ -18,7 +18,12 @@ ffmpeg.exe
 data/*.db
 data/*.db-*
 data/*.sqlite
+data/backups/
 data/autoplay_preferences.json
+data/bot.pid
+data/update.lock
+data/updater_state.json
+data/restart_notice.json
 .DS_Store
 .idea/
 .vscode/

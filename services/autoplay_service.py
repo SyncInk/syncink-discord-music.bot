@@ -849,6 +849,7 @@ class AutoPlayService:
     def __init__(self):
         self._profiles: Dict[int, UserMusicProfile] = {}
         self._lock = asyncio.Lock()
+        self._deleted_at: Dict[int, float] = {}
         self.gemini_key = os.getenv("GEMINI_API_KEY")
         self.openai_key = os.getenv("OPENAI_API_KEY")
         self.openrouter_key = os.getenv("OPENROUTER_API_KEY")
@@ -2080,13 +2081,76 @@ class AutoPlayService:
             return True, f"Unblocked artist **{cleaned}**.", list(prof.blocked_artists)
         return False, f"**{cleaned}** was not found in your blocked artists list.", list(prof.blocked_artists)
 
-    def clear_history_memory(self, user_id: int) -> None:
-        """Marks memorized history items hidden and clears recent plays when user clears history."""
+    def is_user_deleted_since(self, user_id: int, started_at: float) -> bool:
+        """Returns True if the user triggered full account deletion after `started_at`."""
         if not user_id:
+            return False
+        deleted_ts = self._deleted_at.get(int(user_id), 0.0)
+        return deleted_ts > 0.0 and started_at <= deleted_ts
+
+    def clear_history_memory(self, user_id: int) -> None:
+        """Permanently erases all listening history and playback stats while keeping explicit blocks/focus."""
+        if not user_id or int(user_id) not in self._profiles:
             return
-        prof = self.get_user_profile(user_id)
+        prof = self._profiles[int(user_id)]
         prof.recently_played.clear()
-        for item in prof.memorized_tracks:
-            if isinstance(item, dict):
-                item["hidden_from_history"] = True
+        prof.memorized_tracks.clear()
+        prof.track_play_counts.clear()
+        prof.artist_play_counts.clear()
+        prof.skipped_tracks.clear()
+        prof.track_skip_counts.clear()
+        prof.artist_skip_counts.clear()
+        prof.deleted_tracks.clear()
+        prof.track_delete_counts.clear()
+        prof.artist_delete_counts.clear()
+        prof.completed_listens = 0
+        prof.total_listen_seconds = 0.0
+        prof.track_completion_counts.clear()
+        prof.total_listened = 0
+
+        # Clear listening-derived affinities while preserving explicit blocks (-10.0)
+        blocked_set = {a.lower().strip() for a in prof.blocked_artists}
+        prof.artist_affinity = {
+            k: v
+            for k, v in prof.artist_affinity.items()
+            if k.lower().strip() in blocked_set or float(v) <= -10.0
+        }
+        prof.genre_affinity.clear()
+        prof.language_affinity.clear()
+        prof.mood_affinity.clear()
         self.save_profiles()
+
+    def remove_history_item_memory(self, user_id: int, track_title: str, track_artist: str = "") -> None:
+        """Removes matching entries from in-memory recently_played and memorized_tracks."""
+        if not user_id or int(user_id) not in self._profiles:
+            return
+        t_norm = normalize_title(track_title)
+        a_low = (track_artist or "").strip().lower()
+        if not t_norm:
+            return
+        prof = self._profiles[int(user_id)]
+
+        def _matches(item: Any) -> bool:
+            if not isinstance(item, dict):
+                return False
+            it_title = normalize_title(str(item.get("title") or ""))
+            if it_title != t_norm:
+                return False
+            if not a_low:
+                return True
+            it_art = str(item.get("artist") or "").strip().lower()
+            return not it_art or a_low in it_art or it_art in a_low
+
+        prof.recently_played = [i for i in prof.recently_played if not _matches(i)]
+        prof.memorized_tracks = [i for i in prof.memorized_tracks if not _matches(i)]
+        self.save_profiles()
+
+    def delete_user_profile(self, user_id: int) -> bool:
+        """Deletes the entire user taste profile from memory and disk and tombstones in-flight tasks."""
+        if not user_id:
+            return False
+        uid = int(user_id)
+        self._deleted_at[uid] = time.time()
+        existed = self._profiles.pop(uid, None) is not None
+        self.save_profiles()
+        return existed

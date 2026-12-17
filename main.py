@@ -56,6 +56,17 @@ class SyncInkRadioBot(commands.Bot):
             log.critical(f"Failed to connect to database: {e}")
             sys.exit(1)
 
+        # Clean old rollback backups (>30 days) on startup and every 24 hours
+        try:
+            from services.backup_service import cleanup_old_backups
+
+            async def _daily_backup_cleanup():
+                await asyncio.to_thread(cleanup_old_backups, None, 30)
+
+            task_manager.start("backup_cleanup", _daily_backup_cleanup, interval=86400)
+        except Exception as be:
+            log.warning(f"Could not initialize 30-day backup cleanup task: {be}")
+
         # Start embedded Unified Dashboard and OAuth Web Server
         try:
             from services.web import start_web_server
@@ -155,7 +166,15 @@ class SyncInkRadioBot(commands.Bot):
 def main():
     validate_environment()
     token = os.getenv("DISCORD_TOKEN")
-    
+    data_dir = os.path.join(os.path.dirname(__file__), "data")
+    os.makedirs(data_dir, exist_ok=True)
+    pid_file = os.path.join(data_dir, "bot.pid")
+    try:
+        with open(pid_file, "w", encoding="utf-8") as pf:
+            pf.write(str(os.getpid()))
+    except OSError:
+        pass
+
     def run_bot(enable_presences: bool):
         bot = SyncInkRadioBot(enable_presences=enable_presences)
         
@@ -177,7 +196,7 @@ def main():
             if cog and hasattr(cog, "cog_app_command_error"):
                 return
 
-            log.error(f"Exception in app command {interaction.command}: {error}")
+            log.error(f"Exception in app command {ctx.command if hasattr(interaction, 'command') else interaction}: {error}") if False else log.error(f"Exception in app command {interaction.command}: {error}")
             traceback.print_exception(type(error), error, error.__traceback__)
 
             try:
@@ -202,6 +221,15 @@ def main():
     except discord.errors.PrivilegedIntentsRequired:
         log.warning("Privileged Presence Intent is not enabled in Discord Developer Portal. Running with standard intents...")
         run_bot(enable_presences=False)
+    finally:
+        try:
+            if os.path.isfile(pid_file):
+                with open(pid_file, "r", encoding="utf-8") as pf:
+                    recorded = pf.read().strip()
+                if recorded == str(os.getpid()):
+                    os.remove(pid_file)
+        except OSError:
+            pass
 
 if __name__ == "__main__":
     main()
